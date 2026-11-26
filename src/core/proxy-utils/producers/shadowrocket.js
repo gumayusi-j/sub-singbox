@@ -4,6 +4,7 @@ import {
     isShadowsocksOverTls,
     produceProxyListOutput,
     restoreShadowTLSProxyOpts,
+    stripRealityMlkem,
     supportsShadowsocksV2rayPluginMode,
 } from '@/core/proxy-utils/producers/utils';
 import {
@@ -89,6 +90,7 @@ export default function Shadowrocket_Producer() {
 
             .map((proxy) => {
                 restoreShadowTLSProxyOpts(proxy);
+                stripRealityMlkem(proxy);
 
                 if (proxy.type === 'vmess') {
                     // handle vmess aead

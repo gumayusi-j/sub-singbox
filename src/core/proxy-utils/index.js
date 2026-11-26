@@ -35,6 +35,8 @@ import Gist from '@/utils/gist';
 import {
     isShadowsocksOverTls,
     normalizeWireGuardInterface,
+    sanitizeSurgeProxyName,
+    supportsTrustTunnelClientRandomAuth,
 } from './producers/utils';
 import { doh } from '@/utils/dns';
 import JSON5 from 'json5';
@@ -50,9 +52,10 @@ const ageUtils = {
 function preprocess(raw) {
     for (const processor of PROXY_PREPROCESSORS) {
         try {
-            if (processor.test(raw)) {
+            const match = processor.test(raw);
+            if (match) {
                 $.info(`Pre-processor [${processor.name}] activated`);
-                return processor.parse(raw);
+                return processor.parse(raw, false, match);
             }
         } catch (e) {
             $.error(`Parser [${processor.name}] failed\n Reason: ${e}`);
@@ -427,10 +430,30 @@ function produce(proxies, targetPlatform, type, opts = {}) {
     }
 
     const normalizedTarget = String(targetPlatform).toLowerCase();
+    const isIniCommentSensitiveTarget = [
+        'surge',
+        'surgemac',
+        'surfboard',
+        'loon',
+    ].includes(normalizedTarget);
 
     // filter unsupported proxies
     proxies = proxies.filter((proxy) => {
         const includeUnsupportedProxy = opts['include-unsupported-proxy'];
+
+        if (
+            !includeUnsupportedProxy &&
+            !supportsTrustTunnelClientRandomAuth(proxy, targetPlatform)
+        ) {
+            if (opts && Array.isArray(opts.skippedNodes)) {
+                opts.skippedNodes.push({
+                    name: proxy.name || `${proxy.server}:${proxy.port}`,
+                    type: proxy.type || 'unknown',
+                    reason: `目标平台 ${targetPlatform} 不支持 TrustTunnel 的 client-random-auth-key`,
+                });
+            }
+            return false;
+        }
 
         // 检查代理是否支持目标平台
         if (
@@ -559,6 +582,9 @@ function produce(proxies, targetPlatform, type, opts = {}) {
     proxies = proxies.map((proxy) => {
         proxy._resolved = proxy.resolved;
 
+        if (isIniCommentSensitiveTarget && typeof proxy.name === 'string') {
+            proxy.name = sanitizeSurgeProxyName(proxy.name);
+        }
         if (!isNotBlank(proxy.name)) {
             proxy.name = `${proxy.type} ${proxy.server}:${proxy.port}`;
         }
@@ -808,6 +834,22 @@ function lastParse(proxy) {
             delete proxy[key];
         }
         normalizeOpts(proxy[normalizedKey]);
+    }
+    const inferLoonRealityMlkem = (endpoint) => {
+        const realityOpts = endpoint?.['reality-opts'];
+        if (
+            isNotBlank(realityOpts?.['public-key']) &&
+            !hasOwn(realityOpts, 'support-x25519mlkem768') &&
+            ['safari-ios-26', 'chrome147'].includes(
+                `${endpoint._loon_tls_profile || ''}`.trim().toLowerCase(),
+            )
+        ) {
+            realityOpts['support-x25519mlkem768'] = true;
+        }
+    };
+    inferLoonRealityMlkem(proxy);
+    if (proxy.network === 'xhttp') {
+        inferLoonRealityMlkem(proxy['xhttp-opts']?.['download-settings']);
     }
     proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
         typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,

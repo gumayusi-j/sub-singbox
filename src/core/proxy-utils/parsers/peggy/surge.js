@@ -1,4 +1,5 @@
 import peggy from 'peggy';
+import { setSurgeXhttpOption } from '../../surge-xhttp';
 const grammars = String.raw`
 // global initializer
 {{
@@ -19,6 +20,8 @@ const grammars = String.raw`
     const proxy = {};
     const obfs = {};
     const shadowTLS = {};
+    const xhttpOpts = { mode: "auto" };
+    let xhttpEnabled = false;
     const $ = {};
 
     function handleWebsocket() {
@@ -26,6 +29,7 @@ const grammars = String.raw`
             proxy.network = "ws";
             $set(proxy, "ws-opts.path", obfs.path);
             $set(proxy, "ws-opts.headers", obfs['ws-headers']);
+            if (obfs.httpUpgrade) $set(proxy, "ws-opts.v2ray-http-upgrade", true);
             if (proxy['ws-opts'] && proxy['ws-opts']['headers'] && proxy['ws-opts']['headers'].Host) {
                 proxy['ws-opts']['headers'].Host = proxy['ws-opts']['headers'].Host.replace(/^"(.*)"$/, '$1')
             }
@@ -63,13 +67,26 @@ const grammars = String.raw`
 
         return trimmed;
     }
+    function isQuotedEscape(text, index) {
+        return text[index] === "\\" &&
+            (text[index + 1] === '"' || text[index + 1] === "\\");
+    }
+    function unescapeQuotedValue(value) {
+        return value.replace(/\\(["\\])/g, "$1");
+    }
     function readQuotedHeaderKey(text, start) {
         const quote = text[start];
+        const withEscapes = proxy.type === "vless" && quote === '"';
         let index = start + 1;
         let hasKey = false;
 
         while (index < text.length) {
             const char = text[index];
+            if (withEscapes && isQuotedEscape(text, index)) {
+                hasKey = true;
+                index += 2;
+                continue;
+            }
             if (char === quote) {
                 return hasKey ? index + 1 : -1;
             }
@@ -369,7 +386,7 @@ const grammars = String.raw`
     }
 }
 
-start = (masque/anytls/shadowsocks/vmess/trojan/h2_connect/https/http/snell/socks5/socks5_tls/tuic/tuic_v5/wireguard/hysteria2/ssh/trust_tunnel/direct) {
+start = (masque/anytls/shadowsocks/vmess/vless/trojan/h2_connect/https/http/snell/socks5/socks5_tls/tuic/tuic_v5/wireguard/hysteria2/ssh/trust_tunnel/direct) {
     return proxy;
 }
 
@@ -384,7 +401,7 @@ shadowsocks = tag equals "ss" address (method/passwordk/obfs/obfs_host/obfs_uri/
     }
     handleShadowTLS();
 }
-vmess = tag equals "vmess" address (vmess_uuid/vmess_aead/ws/ws_path/ws_headers/vmess_method/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/tls/sni/cert_verify_name/alpn/tls_fingerprint/tls_verification/client_cert/fast_open/tfo/udp_relay/shadow_tls_version/shadow_tls_sni/shadow_tls_password/block_quic/others)* {
+vmess = tag equals "vmess" address (vmess_uuid/vmess_aead/ws/ws_http_upgrade/ws_path/ws_headers/vmess_method/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/tls/sni/cert_verify_name/alpn/tls_fingerprint/tls_verification/client_cert/fast_open/tfo/udp_relay/shadow_tls_version/shadow_tls_sni/shadow_tls_password/block_quic/others)* {
     proxy.type = "vmess";
     proxy.cipher = proxy.cipher || "auto";
     // Surfboard 与 Surge 默认不一致, 不管 Surfboard https://getsurfboard.com/docs/profile-format/proxy/external-proxy/vmess
@@ -396,7 +413,19 @@ vmess = tag equals "vmess" address (vmess_uuid/vmess_aead/ws/ws_path/ws_headers/
     handleWebsocket();
     handleShadowTLS();
 }
-trojan = tag equals "trojan" address (passwordk/ws/ws_path/ws_headers/tls/sni/cert_verify_name/alpn/tls_fingerprint/tls_verification/client_cert/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/fast_open/tfo/udp_relay/shadow_tls_version/shadow_tls_sni/shadow_tls_password/block_quic/others)* {
+vless = tag equals vless_address (vless_username/vless_option/reality_option/ws/ws_http_upgrade/ws_path/ws_headers/grpc/grpc_service_name/grpc_mode/grpc_authority/xhttp/xhttp_headers/xhttp_option/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/tls/sni/cert_verify_name/alpn/tls_fingerprint/tls_verification/client_cert/fast_open/tfo/udp_relay/shadow_tls_version/shadow_tls_sni/shadow_tls_password/block_quic/others)* {
+    proxy["packet-encoding"] = "xudp";
+    if (proxy["reality-opts"] && proxy["reality-opts"]["public-key"]) proxy.tls = true;
+    if (xhttpEnabled) {
+        proxy.network = "xhttp";
+        proxy["xhttp-opts"] = xhttpOpts;
+    } else {
+        handleWebsocket();
+    }
+    handleShadowTLS();
+}
+vless_address = "vless" address { proxy.type = "vless"; }
+trojan = tag equals "trojan" address (passwordk/ws/ws_http_upgrade/ws_path/ws_headers/tls/sni/cert_verify_name/alpn/tls_fingerprint/tls_verification/client_cert/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/fast_open/tfo/udp_relay/shadow_tls_version/shadow_tls_sni/shadow_tls_password/block_quic/others)* {
     proxy.type = "trojan";
     handleWebsocket();
     handleShadowTLS();
@@ -459,7 +488,7 @@ anytls = tag equals "anytls" address (passwordk/reuse/ip_version/underlying_prox
     proxy.type = "anytls";
     proxy.tls = true;
 }
-trust_tunnel = tag equals "trust-tunnel" address (usernamek/passwordk/headers/max_streams/reuse/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/tls_fingerprint/tls_verification/client_cert/sni/cert_verify_name/alpn/h3/fast_open/tfo/block_quic/others)* {
+trust_tunnel = tag equals "trust-tunnel" address (usernamek/passwordk/client_random_auth_key/headers/max_streams/reuse/ip_version/underlying_proxy/tos/allow_other_interface/interface/test_url/test_udp/test_timeout/hybrid/no_error_alert/tls_fingerprint/tls_verification/client_cert/sni/cert_verify_name/alpn/h3/fast_open/tfo/block_quic/others)* {
     proxy.type = "trusttunnel";
     proxy.tls = true;
 }
@@ -558,6 +587,10 @@ usernamek = comma "username" equals match:[^,]+ { proxy.username = match.join(""
 passwordk = comma "password" equals match:[^,]+ { proxy.password = match.join("").replace(/^"(.*?)"$/, '$1').replace(/^'(.*?)'$/, '$1'); }
 vmess_uuid = comma "username" equals match:[^,]+ { proxy.uuid = match.join(""); }
 vmess_aead = comma "vmess-aead" equals flag:bool { proxy.aead = flag; }
+vless_username = comma "username" equals value:quoted_value { proxy.uuid = value.trim(); }
+vless_option = comma key:("flow"/"encryption") equals value:quoted_value { proxy[key] = value.trim(); }
+reality_option = comma "reality-" key:("public-key"/"short-id") equals value:quoted_value { $set(proxy, "reality-opts." + key, value.trim()); }
+client_random_auth_key = comma "client-random-auth-key" equals value:$[^,]* { proxy["client-random-auth-key"] = stripQuotes(value); }
 
 method = comma "encrypt-method" equals cipher:cipher {
     proxy.cipher = cipher;
@@ -567,7 +600,8 @@ vmess_method = comma "encrypt-method" equals cipher:$[^,]+ {
 }
 cipher = ("aes-128-cfb"/"aes-128-ctr"/"aes-128-gcm"/"aes-192-cfb"/"aes-192-ctr"/"aes-192-gcm"/"aes-256-cfb"/"aes-256-ctr"/"aes-256-gcm"/"bf-cfb"/"camellia-128-cfb"/"camellia-192-cfb"/"camellia-256-cfb"/"cast5-cfb"/"chacha20-ietf-poly1305"/"chacha20-ietf"/"chacha20-poly1305"/"chacha20"/"des-cfb"/"idea-cfb"/"none"/"rc2-cfb"/"rc4-md5"/"rc4"/"salsa20"/"seed-cfb"/"xchacha20-ietf-poly1305"/"2022-blake3-aes-128-gcm"/"2022-blake3-aes-256-gcm");
 
-ws = comma "ws" equals flag:bool { obfs.type = "ws"; }
+ws = comma "ws" equals flag:bool { if (flag) obfs.type = "ws"; }
+ws_http_upgrade = comma "ws-http-upgrade" equals flag:bool { obfs.httpUpgrade = flag; }
 ws_headers = comma "ws-headers" equals & {
     const start = peg$currPos;
     const index = readHeadersEnd(input, start, "|");
@@ -576,7 +610,29 @@ ws_headers = comma "ws-headers" equals & {
     peg$currPos = index;
     return $.headers.trim().length > 0;
 } { obfs["ws-headers"] = parseHeaders($.headers, "|"); }
-ws_path = comma "ws-path" equals path:uri { obfs.path = path.trim().replace(/^"(.*?)"$/, '$1').replace(/^'(.*?)'$/, '$1'); }
+ws_path = comma "ws-path" equals path:(vless_quoted_value / value:uri { return stripQuotes(value); }) { obfs.path = path; }
+grpc = comma "grpc" equals flag:bool { if (flag) proxy.network = "grpc"; }
+grpc_service_name = comma "grpc-service-name" equals value:quoted_value { $set(proxy, "grpc-opts.grpc-service-name", value.trim()); }
+grpc_mode = comma "grpc-mode" equals value:quoted_value { $set(proxy, "grpc-opts._grpc-type", value.trim()); }
+grpc_authority = comma "grpc-authority" equals value:quoted_value { $set(proxy, "grpc-opts._grpc-authority", value.trim()); }
+xhttp = comma "xhttp" equals flag:bool { xhttpEnabled = flag; }
+xhttp_headers = comma "xhttp-headers" equals & {
+    const start = peg$currPos;
+    const index = readHeadersEnd(input, start, "|");
+
+    $.headers = input.substring(start, index);
+    peg$currPos = index;
+    return $.headers.trim().length > 0;
+} {
+    const parsed = parseHeaders($.headers, "|");
+    for (const key of Object.keys(parsed)) {
+        if (/^host$/i.test(key)) delete parsed[key];
+    }
+    xhttpOpts.headers = parsed;
+}
+xhttp_option = comma "xhttp-" key:$[a-z0-9-]+ equals value:quoted_value {
+    options.setSurgeXhttpOption(xhttpOpts, key, value.trim());
+}
 headers = comma "headers" equals & {
     const start = peg$currPos;
     const index = readHeadersEnd(input, start, ";");
@@ -599,7 +655,7 @@ tfo = comma "tfo" equals flag:bool { proxy.tfo = flag; }
 ip_version = comma "ip-version" equals match:[^,]+ { proxy["ip-version"] = match.join(""); }
 section_name = comma "section-name" equals match:[^,]+ { proxy["section-name"] = match.join(""); }
 no_error_alert = comma "no-error-alert" equals match:[^,]+ { proxy["no-error-alert"] = match.join(""); }
-underlying_proxy = comma "underlying-proxy" equals match:[^,]+ { proxy["underlying-proxy"] = match.join(""); }
+underlying_proxy = comma "underlying-proxy" equals value:(vless_quoted_value / uri) { proxy["underlying-proxy"] = value; }
 download_bandwidth = comma "download-bandwidth" equals match:[^,]+ { proxy.down = match.join(""); }
 test_url = comma "test-url" equals match:[^,]+ { proxy["test-url"] = match.join(""); }
 test_udp = comma "test-udp" equals match:[^,]+ { proxy["test-udp"] = match.join(""); }
@@ -624,7 +680,13 @@ alpn = comma "alpn" equals match:quoted_value {
     if (values.length > 0) proxy.alpn = values;
 }
 h3 = comma "h3" equals flag:bool { if (flag) proxy.network = "h3"; }
-quoted_value = '"' match:$[^"]* '"' { return match; } / "'" match:$[^']* "'" { return match; } / match:$[^,]+ { return match; }
+quoted_value
+    = double_quoted_vless_value
+    / '"' match:$[^"]* '"' { return match; }
+    / "'" match:$[^']* "'" { return proxy.type === "vless" ? unescapeQuotedValue(match) : match; }
+    / match:$[^,]+ { return match; }
+vless_quoted_value = &{ return proxy.type === "vless"; } value:quoted_value { return value.trim(); }
+double_quoted_vless_value = &{ return proxy.type === "vless"; } '"' value:$(("\\" ('"' / "\\") / [^"])*) '"' &(_ ("," / !.)) { return unescapeQuotedValue(value); }
 uuidk = comma "uuid" equals match:[^,]+ { proxy.uuid = match.join(""); }
 salamander_password = comma "salamander-password" equals match:[^,]+ { proxy['obfs-password'] = match.join("").replace(/^"(.*?)"$/, '$1').replace(/^'(.*?)'$/, '$1'); proxy.obfs = 'salamander'; }
 gecko_password = comma "gecko-password" equals match:[^,]+ { proxy['obfs-password'] = match.join("").replace(/^"(.*?)"$/, '$1').replace(/^'(.*?)'$/, '$1'); proxy.obfs = 'gecko'; }
@@ -639,7 +701,13 @@ others = comma [^=,]+ equals [^=,]+
 let parser;
 export default function getParser() {
     if (!parser) {
-        parser = peggy.generate(grammars);
+        const generated = peggy.generate(grammars);
+        parser = {
+            parse: (input) =>
+                generated.parse(input, {
+                    setSurgeXhttpOption,
+                }),
+        };
     }
     return parser;
 }

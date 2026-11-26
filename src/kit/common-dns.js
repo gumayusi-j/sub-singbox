@@ -308,19 +308,52 @@ export function applyHostsToProxies(proxies, hosts) {
         if (resolvedServer === originalServer) return proxy;
 
         const updated = { ...proxy, server: resolvedServer };
-        // If domain was rewritten to an IP, preserve original domain for SNI / Host
-        if (isIpAddress(resolvedServer) && !isIpAddress(originalServer)) {
+        // Whenever domain is rewritten via hosts (to IP or another entry domain),
+        // preserve original domain as default SNI and transport Host so TLS/HTTP
+        // handshakes still match what mihomo sends.
+        if (!isIpAddress(originalServer)) {
             if (!updated.servername && !updated.sni) {
                 updated.servername = originalServer;
             }
-            if (updated["ws-opts"] && updated["ws-opts"].headers && !updated["ws-opts"].headers.Host) {
-                updated["ws-opts"] = {
-                    ...updated["ws-opts"],
-                    headers: {
-                        ...updated["ws-opts"].headers,
-                        Host: originalServer,
-                    },
-                };
+            const net = typeof updated.network === "string" ? updated.network.toLowerCase() : "";
+            if (net === "ws" || updated["ws-opts"]) {
+                const wsOpts = updated["ws-opts"] || {};
+                const wsHeaders = wsOpts.headers || {};
+                if (!wsHeaders.Host && !wsHeaders.host) {
+                    updated["ws-opts"] = {
+                        ...wsOpts,
+                        headers: { ...wsHeaders, Host: originalServer },
+                    };
+                }
+            }
+            if (net === "http" || updated["http-opts"]) {
+                const httpOpts = updated["http-opts"] || {};
+                const httpHeaders = httpOpts.headers || {};
+                if (!httpHeaders.Host && !httpHeaders.host) {
+                    updated["http-opts"] = {
+                        ...httpOpts,
+                        headers: { ...httpHeaders, Host: [originalServer] },
+                    };
+                }
+            }
+            if (net === "h2" || updated["h2-opts"]) {
+                const h2Opts = updated["h2-opts"] || {};
+                if (!h2Opts.host || (Array.isArray(h2Opts.host) && h2Opts.host.length === 0)) {
+                    updated["h2-opts"] = {
+                        ...h2Opts,
+                        host: [originalServer],
+                    };
+                }
+            }
+            if (net === "xhttp" || updated["xhttp-opts"]) {
+                const xhttpOpts = updated["xhttp-opts"] || {};
+                const xhttpHeaders = xhttpOpts.headers || {};
+                if (!xhttpOpts.host && !xhttpHeaders.Host && !xhttpHeaders.host) {
+                    updated["xhttp-opts"] = {
+                        ...xhttpOpts,
+                        host: originalServer,
+                    };
+                }
             }
         }
         return updated;

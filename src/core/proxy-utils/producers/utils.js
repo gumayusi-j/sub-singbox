@@ -1,6 +1,7 @@
 import _ from 'lodash';
+import $ from '@/core/app';
 import YAML from '@/utils/yaml';
-import { isIPv4, isIPv6 } from '@/utils';
+import { isIPv4, isIPv6, isNotBlank } from '@/utils';
 import { normalizeClashYaml } from '@/core/proxy-utils/preprocessors';
 
 export class Result {
@@ -30,6 +31,57 @@ export class Result {
 export function isPresent(obj, attr) {
     const data = _.get(obj, attr);
     return typeof data !== 'undefined' && data !== null;
+}
+
+export function sanitizeSurgeProxyName(name) {
+    if (typeof name !== 'string') return name;
+    return name
+        .replace(/[=,]/g, '')
+        .replace(/\/\//g, '／／')
+        .replace(/#/g, '＃')
+        .replace(/;/g, '；')
+        .trim();
+}
+
+export function stripRealityMlkem(proxy) {
+    if (!proxy || typeof proxy !== 'object') return proxy;
+    if (proxy['reality-opts'] && typeof proxy['reality-opts'] === 'object') {
+        delete proxy['reality-opts']['support-x25519mlkem768'];
+    }
+    const ds = proxy['xhttp-opts']?.['download-settings'];
+    if (ds && ds['reality-opts'] && typeof ds['reality-opts'] === 'object') {
+        delete ds['reality-opts']['support-x25519mlkem768'];
+    }
+    return proxy;
+}
+
+export function supportsVlessTransportSecurity(proxy) {
+    const { network, flow, encryption } = proxy;
+    const reality = proxy['reality-opts'];
+    const secure = Boolean(proxy.tls || reality);
+
+    if (network === 'ws' && reality) return false;
+    if (network === 'grpc') return secure && !flow;
+    if (!flow) return true;
+
+    const encrypted = isNotBlank(encryption) && encryption.trim() !== 'none';
+    return encrypted || (secure && !['ws', 'xhttp'].includes(network));
+}
+
+export function supportsTrustTunnelClientRandomAuth(proxy, targetPlatform) {
+    if (
+        proxy.type !== 'trusttunnel' ||
+        !isPresent(proxy, 'client-random-auth-key') ||
+        ['surge', 'surgemac', 'json'].includes(targetPlatform.toLowerCase())
+    ) {
+        return true;
+    }
+    $.error(
+        `Target platform ${targetPlatform} does not support client-random-auth-key for TrustTunnel proxy ${
+            proxy.name || `${proxy.server}:${proxy.port}`
+        }. Proxy has been filtered.`,
+    );
+    return false;
 }
 
 export function isShadowsocksOverTls(proxy) {

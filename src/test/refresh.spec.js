@@ -291,6 +291,42 @@ describe("subscription refresh — failure keeps the last good data", function (
         expect(ctx.store.get(source.id).lastError).to.equal(null);
     });
 
+    it("probes wrapped airport quota when a subconverter returns a 1-byte placeholder", async function () {
+        const airportUrl = "https://airport.test/sub?token=xyz";
+        const converterUrl =
+            "https://conv.test/sub?target=clash&url=" + encodeURIComponent(airportUrl);
+        const probeUrl = airportUrl + "&flag=clash";
+
+        const fetchImpl = createMockFetch({
+            [converterUrl]: {
+                status: 200,
+                headers: { "subscription-userinfo": "upload=0; download=1; total=1" },
+                body: NODES_A,
+            },
+            [probeUrl]: {
+                status: 200,
+                headers: {
+                    "subscription-userinfo": "upload=100; download=200; total=50000; expire=1790000000",
+                },
+                body: NODES_B,
+            },
+        });
+        const ctx = setup({ fetchImpl });
+        const source = ctx.store.addSource({
+            name: "Conv",
+            kind: "url",
+            url: converterUrl,
+        });
+
+        const result = await refreshSource(ctx.store, source.id, ctx.deps);
+        expect(result.ok).to.equal(true);
+        expect(result.usage.total).to.equal(50000);
+        expect(result.usage.download).to.equal(200);
+        expect(result.usage.expire).to.equal(1790000000);
+        // Nodes must still come from the converter response, not the probe.
+        expect(ctx.store.readSnapshot(source.id)).to.equal(NODES_A);
+    });
+
     it("times out rather than hanging, and writes nothing", async function () {
         const fetchImpl = createMockFetch({
             "https://a.test/sub": (req) => pendingForever(req),

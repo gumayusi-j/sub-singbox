@@ -104,6 +104,38 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             expect(mapped[0].servername).to.equal("hk01.airport.com");
             expect(mapped[1].server).to.equal("1.2.3.4");
         });
+
+        it("preserves original domain as SNI and transport Host when hosts remaps to another domain", function () {
+            const proxies = [
+                {
+                    name: "WS-01",
+                    type: "vless",
+                    server: "old-entry.airport.com",
+                    port: 443,
+                    tls: true,
+                    network: "ws",
+                    "ws-opts": { path: "/ws" },
+                },
+                {
+                    name: "XHTTP-01",
+                    type: "vless",
+                    server: "old-entry.airport.com",
+                    port: 443,
+                    tls: true,
+                    network: "xhttp",
+                    "xhttp-opts": { path: "/xhttp" },
+                },
+            ];
+            const hosts = {
+                "old-entry.airport.com": "new-entry.cdn.com",
+            };
+            const mapped = applyHostsToProxies(proxies, hosts);
+            expect(mapped[0].server).to.equal("new-entry.cdn.com");
+            expect(mapped[0].servername).to.equal("old-entry.airport.com");
+            expect(mapped[0]["ws-opts"].headers.Host).to.equal("old-entry.airport.com");
+            expect(mapped[1].server).to.equal("new-entry.cdn.com");
+            expect(mapped[1]["xhttp-opts"].host).to.equal("old-entry.airport.com");
+        });
     });
 
     describe("simplifyDomainPolicy", function () {

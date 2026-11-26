@@ -5,7 +5,7 @@ unmodified so the generated sing-box configs can carry an offline, built-in
 rule set (no subscription-side rule provider needed at export time).
 
 - Project / source:  https://github.com/ACL4SSR/ACL4SSR
-- Revision (pinned): `75f0101039d71724b6e998b34604c2e053580e0c`
+- Revision (pinned): `a7bdd9c97c3c4a1d01a7259bba7c23c275794cc7`
 - License:           CC BY-SA 4.0 — https://creativecommons.org/licenses/by-sa/4.0/
 - Origin:            Copied from the open-source Tower (iOS) app's bundled
                      snapshot, which rewrites the upstream configs' master URLs

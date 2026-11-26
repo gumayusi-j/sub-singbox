@@ -9,6 +9,8 @@ import {
     normalizeExpire,
     formatUserInfoHeader,
     usageSummary,
+    convertedSubscriptionURL,
+    clashQuotaProbeUrl,
 } from "@/subscription/usage";
 
 const EXPIRY = 1790000000; // 2026-09-22T04:53:20Z
@@ -53,6 +55,11 @@ describe("subscription usage — header", function () {
         expect(parseUserInfoHeader("nonsense")).to.equal(null);
         expect(parseUserInfoHeader(undefined)).to.equal(null);
         expect(parseUserInfoHeader(null)).to.equal(null);
+    });
+
+    it("ignores subconverter placeholder one-byte total with no expiry", function () {
+        expect(parseUserInfoHeader("upload=0; download=1; total=1")).to.equal(null);
+        expect(parseUserInfoHeader("upload=0; download=1; total=1; expire=" + EXPIRY)).to.not.equal(null);
     });
 });
 
@@ -240,5 +247,32 @@ describe("subscription profile metadata", function () {
         expect(summary.webPageUrl).to.equal("https://portal.airport.com");
         expect(summary.updateIntervalHours).to.equal(12);
         expect(summary.planName).to.equal("Premium VIP");
+    });
+});
+
+describe("subscription usage — subconverter quota probe URL", function () {
+    it("extracts wrapped airport URL and adds flag=clash when missing", function () {
+        const converter =
+            "https://sub.example.com/sub?target=clash&url=" +
+            encodeURIComponent("https://airport.example/api/v1/client/subscribe?token=abc");
+        expect(convertedSubscriptionURL(converter)).to.equal(
+            "https://airport.example/api/v1/client/subscribe?token=abc",
+        );
+        expect(clashQuotaProbeUrl(converter)).to.equal(
+            "https://airport.example/api/v1/client/subscribe?token=abc&flag=clash",
+        );
+
+        const withFlag =
+            "https://sub.example.com/sub?target=clash&url=" +
+            encodeURIComponent("https://airport.example/sub?token=abc&flag=surge");
+        expect(clashQuotaProbeUrl(withFlag)).to.equal(
+            "https://airport.example/sub?token=abc&flag=surge",
+        );
+
+        const multi =
+            "https://sub.example.com/sub?target=clash&url=" +
+            encodeURIComponent("https://a.test/1|https://b.test/2");
+        expect(convertedSubscriptionURL(multi)).to.equal(null);
+        expect(clashQuotaProbeUrl("https://airport.example/sub?token=abc")).to.equal(null);
     });
 });

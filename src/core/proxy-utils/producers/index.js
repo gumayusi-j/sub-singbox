@@ -12,6 +12,7 @@ import Surfboard_Producer from './surfboard';
 import singbox_Producer from './sing-box';
 import Egern_Producer from './egern';
 import Anywhere_Producer from './anywhere';
+import { stripRealityMlkem } from './utils';
 
 function JSON_Producer() {
     const type = 'ALL';
@@ -24,16 +25,18 @@ function Karing_Producer() {
     const meta = ClashMeta_Producer();
     const type = 'ALL';
     const produce = (proxies, type, opts = {}) => {
-        const filtered = proxies.filter((proxy) => {
-            if (opts['include-unsupported-proxy']) return true;
-            if (
-                proxy?.plugin === 'shadow-tls' ||
-                proxy?.['obfs-opts']?.mode === 'shadow-tls'
-            ) {
-                return false;
-            }
-            return true;
-        });
+        const filtered = proxies
+            .filter((proxy) => {
+                if (opts['include-unsupported-proxy']) return true;
+                if (
+                    proxy?.plugin === 'shadow-tls' ||
+                    proxy?.['obfs-opts']?.mode === 'shadow-tls'
+                ) {
+                    return false;
+                }
+                return true;
+            })
+            .map((proxy) => stripRealityMlkem(proxy));
         return meta.produce(filtered, type, opts);
     };
     return { type, produce };

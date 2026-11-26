@@ -24,7 +24,13 @@ import {
     CLIENT_GATING_STATUS_CODES,
     FALLBACK_USER_AGENT,
 } from "../kit/convert";
-import { extractUsage } from "./usage";
+import {
+    extractUsage,
+    parseUserInfoHeader,
+    parseProfileHeaders,
+    mergeUsage,
+    clashQuotaProbeUrl,
+} from "./usage";
 
 // Lane key for sources that make no network request (inline text sources) and
 // for URLs this cannot parse a host out of. The leading space matters: a host
@@ -186,7 +192,41 @@ export async function refreshSource(store, id, deps) {
         }
 
         const contentHash = "sha256:" + sha256(text);
-        const usage = extractUsage(headers, text, nodes);
+        let usage = extractUsage(headers, text, nodes);
+        // When a subconverter URL omits/placeholders the airport quota header,
+        // probe the underlying airport link with `flag=clash` for header quota
+        // without changing the node list.
+        if (
+            source.kind === "url" &&
+            !parseUserInfoHeader(headers["subscription-userinfo"])
+        ) {
+            const probeUrl = clashQuotaProbeUrl(source.url);
+            if (probeUrl) {
+                try {
+                    const options = source.requestOptions || {};
+                    const customUa =
+                        typeof options.userAgent === "string" && options.userAgent.trim() !== ""
+                            ? options.userAgent.trim()
+                            : null;
+                    const probeResp = await downloadText(probeUrl, {
+                        userAgent: customUa || deps.defaultUserAgent || DEFAULT_USER_AGENT,
+                        headers: options.headers || {},
+                        timeout: Math.min(options.timeout || deps.timeout || DEFAULT_TIMEOUT_MS, 10000),
+                        fetchImpl: deps.fetchImpl,
+                    });
+                    if (isSuccessStatus(probeResp.status)) {
+                        const probeHeaderUsage = parseUserInfoHeader(
+                            probeResp.headers["subscription-userinfo"],
+                        );
+                        const probeMeta = parseProfileHeaders(probeResp.headers);
+                        const merged = mergeUsage([probeHeaderUsage, probeMeta, usage]);
+                        if (merged) usage = merged;
+                    }
+                } catch (_e) {
+                    // Best-effort quota probe: never fail the refresh on probe error.
+                }
+            }
+        }
         const timestamp = now().toISOString();
 
         // Someone asked for a newer refresh while this one was in flight, so

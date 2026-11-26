@@ -85,7 +85,70 @@ export function parseUserInfoHeader(value) {
         }
     }
     if (!matched) return null;
+    // Subconverter instances sometimes emit a placeholder 1-byte total with no
+    // expiry when they fail to forward the upstream airport's quota header.
+    if (
+        usage.total === 1 &&
+        usage.expire == null &&
+        (usage.upload || 0) === 0 &&
+        (usage.download || 0) <= 1
+    ) {
+        return null;
+    }
     return usage;
+}
+
+// Extract the wrapped airport subscription URL from a single-source subconverter
+// link (e.g. `.../sub?target=clash&url=https://airport.example/sub?...`).
+// Returns null for non-converter URLs or multi-URL `|` bundles.
+export function convertedSubscriptionURL(rawUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.trim() === "") return null;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl.trim());
+    } catch (_e) {
+        return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    let hasTarget = false;
+    let wrappedRaw = null;
+    for (const [key, val] of parsed.searchParams.entries()) {
+        const lower = key.toLowerCase();
+        if (lower === "target") hasTarget = true;
+        else if (lower === "url" && wrappedRaw === null) wrappedRaw = val;
+    }
+    if (!hasTarget || !wrappedRaw) return null;
+    const trimmed = wrappedRaw.trim();
+    if (!trimmed || trimmed.includes("|")) return null;
+    let wrapped;
+    try {
+        wrapped = new URL(trimmed);
+    } catch (_e) {
+        return null;
+    }
+    if ((wrapped.protocol !== "http:" && wrapped.protocol !== "https:") || !wrapped.hostname) {
+        return null;
+    }
+    return wrapped.toString();
+}
+
+// Build a `flag=clash` probe URL for the airport behind a subconverter link,
+// preserving any existing `flag` parameter on the airport URL itself.
+export function clashQuotaProbeUrl(rawUrl) {
+    const wrapped = convertedSubscriptionURL(rawUrl);
+    if (!wrapped) return null;
+    const url = new URL(wrapped);
+    let hasFlag = false;
+    for (const key of url.searchParams.keys()) {
+        if (key.toLowerCase() === "flag") {
+            hasFlag = true;
+            break;
+        }
+    }
+    if (!hasFlag) {
+        url.searchParams.set("flag", "clash");
+    }
+    return url.toString();
 }
 
 // A `STATUS=` line in the body. The value is either the same key=value form as
@@ -306,4 +369,6 @@ export default {
     normalizeExpire,
     formatUserInfoHeader,
     usageSummary,
+    convertedSubscriptionURL,
+    clashQuotaProbeUrl,
 };

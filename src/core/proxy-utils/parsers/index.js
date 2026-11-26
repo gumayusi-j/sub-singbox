@@ -392,12 +392,15 @@ function URI_SS() {
                 if (params.mode) {
                     proxy._mode = params.mode;
                 }
-                if (params.extra) {
-                    proxy._extra = params.extra;
-                }
                 if (Object.keys(opts).length > 0) {
                     _.set(proxy, params.security + '-opts', opts);
                 }
+            }
+            if (
+                params.extra &&
+                (proxy.network === 'xhttp' || params.security === 'reality')
+            ) {
+                proxy._extra = params.extra;
             }
         }
 
@@ -2005,9 +2008,6 @@ function URI_VLESS() {
             }
             if (params.serviceName) {
                 opts[`${proxy.network}-service-name`] = params.serviceName;
-                if (['grpc'].includes(proxy.network) && params.authority) {
-                    opts['_grpc-authority'] = params.authority;
-                }
             } else if (isShadowrocket && params.path) {
                 if (!['ws', 'http', 'h2'].includes(proxy.network)) {
                     opts[`${proxy.network}-service-name`] = params.path;
@@ -2031,6 +2031,9 @@ function URI_VLESS() {
             // https://github.com/XTLS/Xray-core/issues/91
             if (['grpc'].includes(proxy.network)) {
                 opts['_grpc-type'] = params.mode || 'gun';
+                if (params.authority) {
+                    opts['_grpc-authority'] = params.authority;
+                }
             }
             if (httpupgrade) {
                 opts['v2ray-http-upgrade'] = true;
@@ -2143,7 +2146,6 @@ function URI_AnyTLS() {
         if (isNaN(port)) {
             port = 443;
         }
-        password = decodeURIComponent(password);
         if (name != null) {
             name = decodeURIComponent(name);
         }
@@ -2996,6 +2998,15 @@ function Surge_VMess() {
     return { name, test, parse };
 }
 
+function Surge_VLESS() {
+    const name = 'Surge VLESS Parser';
+    const test = (line) =>
+        /^.*=\s*vless\s*$/.test(line.split(',')[0]) &&
+        /,\s*username\s*=/.test(line);
+    const parse = (line) => getSurgeParser().parse(line);
+    return { name, test, parse };
+}
+
 function Surge_Trojan() {
     const name = 'Surge Trojan Parser';
     const test = (line) => {
@@ -3176,6 +3187,7 @@ export default [
     Surge_SSH(),
     Surge_SS(),
     Surge_VMess(),
+    Surge_VLESS(),
     Surge_Trojan(),
     Surge_Http(),
     Surge_Snell(),

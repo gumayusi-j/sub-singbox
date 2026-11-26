@@ -2,6 +2,7 @@ import {
     isPresent,
     produceProxyListOutput,
     restoreShadowTLSProxyOpts,
+    stripRealityMlkem,
     supportsShadowsocksV2rayPluginMode,
 } from '@/core/proxy-utils/producers/utils';
 import { normalizeClashVmessSecurity } from '../vmess-security';
@@ -122,6 +123,7 @@ export default function Stash_Producer() {
             })
             .map((proxy) => {
                 restoreShadowTLSProxyOpts(proxy);
+                stripRealityMlkem(proxy);
                 if (proxy.type === 'vmess') {
                     // handle vmess aead
                     if (isPresent(proxy, 'aead')) {
