@@ -116,7 +116,9 @@ describe("Mihomo Smart Preset (AIsouler/MyClash reference - streamlined)", funct
             expect(configYaml).to.include("rule-providers:");
             expect(configYaml).to.include("ai:");
             expect(configYaml).to.include("youtube:");
-            expect(configYaml).to.include("rules:\n  - RULE-SET,category-ads,AdBlock\n  - RULE-SET,private,DIRECT");
+            expect(configYaml).to.include("rules:\n  - RULE-SET,category-ads,AdBlock\n  - RULE-SET,private,DIRECT\n  - RULE-SET,private_ip,DIRECT,no-resolve");
+            expect(configYaml).to.include("games_download_cn:");
+            expect(configYaml).to.include("- RULE-SET,games_download_cn,DIRECT");
             expect(configYaml).to.include("- RULE-SET,synology,DIRECT");
             expect(configYaml).to.include("- DOMAIN-SUFFIX,ctaiot.com,DIRECT");
             expect(configYaml).to.not.include("cn_additional");

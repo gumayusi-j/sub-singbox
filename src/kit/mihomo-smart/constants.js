@@ -114,6 +114,11 @@ export const BASE_RULE_PROVIDERS = {
         url: `${RULE_SET_BASE_URL}geosite/category-games@cn.mrs`,
         path: "./ruleset/category-games@cn.mrs",
     },
+    games_download_cn: {
+        ...ruleProviderCommonDomain,
+        url: `${RULE_SET_BASE_URL}geosite/category-game-platforms-download@cn.mrs`,
+        path: "./ruleset/category-game-platforms-download@cn.mrs",
+    },
     synology: {
         ...ruleProviderCommonDomain,
         url: `${RULE_SET_BASE_URL}geosite/synology.mrs`,
@@ -169,9 +174,10 @@ export const BASE_RULE_PROVIDERS = {
 // Prefix routing rules: internal & CN services routed directly
 export const PREFIX_RULES = [
     "RULE-SET,private,DIRECT",
-    "RULE-SET,private_ip,DIRECT",
+    "RULE-SET,private_ip,DIRECT,no-resolve",
     "RULE-SET,geolocation-cn,DIRECT",
     "RULE-SET,games_cn,DIRECT",
+    "RULE-SET,games_download_cn,DIRECT",
     "RULE-SET,synology,DIRECT",
     "RULE-SET,nvidia_cn,DIRECT",
     "RULE-SET,apple_cn,DIRECT",

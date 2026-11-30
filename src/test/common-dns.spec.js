@@ -27,6 +27,12 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             expect(isCommonDns("https://cloudflare-dns.com/dns-query#代理")).to.equal(true);
             expect(isCommonDns("9.9.9.9")).to.equal(true);
             expect(isCommonDns("94.140.14.14")).to.equal(true);
+            expect(isCommonDns("101.101.101.101")).to.equal(true);
+            expect(isCommonDns("185.222.222.222")).to.equal(true);
+            expect(isCommonDns("https://doh.sb/dns-query")).to.equal(true);
+            expect(isCommonDns("117.50.11.11")).to.equal(true);
+            expect(isCommonDns("4.2.2.1")).to.equal(true);
+            expect(isCommonDns("https://freedns.controld.com/p0")).to.equal(true);
             expect(isCommonDns("system")).to.equal(true);
             expect(isCommonDns("system://")).to.equal(true);
         });
