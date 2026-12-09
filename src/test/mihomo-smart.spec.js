@@ -238,6 +238,66 @@ describe("Mihomo Smart Preset (AIsouler/MyClash reference - streamlined)", funct
             expect(lowRateSection).to.not.include("1.0倍率");
             expect(lowRateSection).to.include("0.2x 省流");
         });
+
+        it("strips zero-width junk proxies, built-in types, and dangling dialer-proxy from proxies section", function () {
+            const yaml = `proxies:
+  - name: "🇭🇰 香港 01"
+    type: ss
+    server: 1.1.1.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+  - name: "🇺🇸 落地 01"
+    type: ss
+    server: 2.2.2.2
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+    dialer-proxy: "🇭🇰 香港 01"
+  - name: "🇯🇵 断链 01"
+    type: ss
+    server: 3.3.3.3
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+    dialer-proxy: "已删除节点"
+  - name: "内置直连"
+    type: direct
+  - name: "官\\u200B网\\u200B公\\u200B告：剩余流量"
+    type: ss
+    server: 4.4.4.4
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+`;
+            const preset = findPreset("mihomo-smart");
+            const configYaml = assembleClash(yaml, preset);
+
+            expect(configYaml).to.not.include("内置直连");
+            expect(configYaml).to.not.include("剩余流量");
+            expect(configYaml).to.include('dialer-proxy: 🇭🇰 香港 01');
+            expect(configYaml).to.not.include("已删除节点");
+        });
+
+        it("skips hosts rewrite when subscription already provides valid non-local proxy-server-nameserver", function () {
+            const yaml = `dns:
+  proxy-server-nameserver:
+    - 223.5.5.5
+hosts:
+  "+.airport.com": "104.21.5.10"
+proxies:
+  - name: "🇭🇰 香港 01"
+    type: ss
+    server: hk01.airport.com
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+`;
+            const preset = findPreset("mihomo-smart");
+            const configYaml = assembleClash(yaml, preset);
+            expect(configYaml).to.include("server: hk01.airport.com");
+            expect(configYaml).to.not.include("server: 104.21.5.10");
+        });
     });
 });
 

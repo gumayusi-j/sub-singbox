@@ -222,14 +222,12 @@ export function renderSubscription(store, resolved, options) {
         let nodes = docInfo.nodes;
 sanitizeTaiwanFlag(nodes);
 
-        // Apply hosts mapping to nodes if present in subscription doc (safe IP rewriting preserving SNI)
-        if (docInfo.hosts) {
-            nodes = applyHostsToProxies(nodes, docInfo.hosts);
-        }
-
-        // Extract genuine private DNS and node policies from this source
+        // Extract genuine private DNS and node policies before hosts rewriting
+        // so shouldRewriteByHosts inspects the original node domains.
+        let shouldRewriteByHosts = true;
         if (docInfo.dns) {
             const extracted = extractPrivateDns(docInfo.dns, nodes, docInfo.hosts);
+            shouldRewriteByHosts = extracted.shouldRewriteByHosts;
             if (extracted.privateDNS && extracted.privateDNS.length > 0) {
                 allPrivateDns.push(...extracted.privateDNS);
             }
@@ -239,6 +237,12 @@ sanitizeTaiwanFlag(nodes);
             if (extracted.proxyFakeIpFilter) {
                 aggregatedProxyFakeIpFilter.push(...extracted.proxyFakeIpFilter);
             }
+        }
+
+        // Apply hosts mapping to nodes only when needed (no valid proxy-server-nameserver
+        // or local listen loop), preserving SNI and transport Host headers.
+        if (docInfo.hosts && shouldRewriteByHosts) {
+            nodes = applyHostsToProxies(nodes, docInfo.hosts);
         }
 
         // Filter out excluded nodes for this source

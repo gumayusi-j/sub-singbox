@@ -300,24 +300,173 @@ export const COMMON_DNS_LIST = [
     "dns.apple",
 ];
 
-export const COMMON_DNS_REGEX = new RegExp(
-    COMMON_DNS_LIST.map((dns) => dns.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"),
-    "i",
-);
+/**
+ * Normalizes an IPv6 address (expands compressed form, lowercases, re-compresses
+ * per RFC 5952) for canonical comparison; returns non-IPv6 or invalid strings as-is.
+ */
+export function canonicalIp(ip) {
+    if (typeof ip !== "string" || !ip.includes(":")) return ip;
+
+    const halves = ip.trim().toLowerCase().split("::");
+    if (halves.length > 2) return ip;
+
+    const head = halves[0] ? halves[0].split(":") : [];
+    const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+    const fill = 8 - head.length - tail.length;
+    if (halves.length === 2 ? fill < 1 : fill !== 0) return ip;
+
+    const groups = [...head, ...Array(halves.length === 2 ? fill : 0).fill("0"), ...tail];
+    if (!groups.every((group) => /^[0-9a-f]{1,4}$/.test(group))) return ip;
+
+    const parts = groups.map((group) => parseInt(group, 16).toString(16));
+    let bestStart = -1;
+    let bestLength = 1;
+    for (let i = 0; i < 8;) {
+        if (parts[i] !== "0") {
+            i++;
+            continue;
+        }
+        let end = i;
+        while (end < 8 && parts[end] === "0") end++;
+        if (end - i > bestLength) {
+            bestStart = i;
+            bestLength = end - i;
+        }
+        i = end;
+    }
+
+    if (bestStart < 0) return parts.join(":");
+    return `${parts.slice(0, bestStart).join(":")}::${parts.slice(bestStart + bestLength).join(":")}`;
+}
 
 /**
- * Checks whether a DNS server address belongs to known public DNS or system DNS.
+ * Checks whether a server address is IPv4 or IPv6.
  */
-export function isCommonDns(dns) {
+export function isIpAddress(server) {
+    if (typeof server !== "string") return false;
+    const s = server.trim();
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
+        return s.split(".").every((part) => {
+            const n = Number(part);
+            return n >= 0 && n <= 255;
+        });
+    }
+    return s.includes(":") || s.startsWith("[");
+}
+
+const COMMON_DNS_IPS = new Set(
+    COMMON_DNS_LIST.filter((dns) => isIpAddress(dns)).map((dns) => canonicalIp(dns)),
+);
+const COMMON_DNS_KEYWORDS = COMMON_DNS_LIST.filter((dns) => !isIpAddress(dns));
+
+export function toDnsList(raw) {
+    return (Array.isArray(raw) ? raw : raw === undefined || raw === null ? [] : [raw]).filter(
+        (dns) => String(dns ?? "").trim() !== "",
+    );
+}
+
+/**
+ * Parses a DNS address into { host, port }, supporting scheme / userinfo /
+ * bracketed IPv6 / port / path / query and ignoring #proxy-group suffixes.
+ * Defaults port to "53" when omitted.
+ */
+export function parseDnsAddress(dns) {
+    const value = String(dns ?? "")
+        .trim()
+        .toLowerCase()
+        .split("#", 1)[0]
+        .trim();
+    if (value.length === 0) return { host: "", port: "" };
+
+    const schemeMatch = value.match(/^([a-z][a-z0-9+.-]*):\/\//);
+
+    let rest = (schemeMatch ? value.slice(schemeMatch[0].length) : value).split(/[/?]/, 1)[0];
+    rest = rest.slice(rest.lastIndexOf("@") + 1);
+    if (rest.length === 0) return { host: "", port: "" };
+
+    const bracketed = rest.match(/^\[([^\]]*)\](?::(\d+))?$/);
+    if (bracketed) return { host: canonicalIp(bracketed[1]), port: bracketed[2] || "53" };
+
+    if (rest.indexOf(":") === rest.lastIndexOf(":")) {
+        const [host, port] = rest.split(":");
+        return { host: canonicalIp(host), port: port || "53" };
+    }
+
+    return { host: canonicalIp(rest), port: "53" };
+}
+
+/**
+ * Parses a dns.listen value (e.g. "127.0.0.1:7874", "[::1]:7874") into { host, port }.
+ */
+export function parseListenValue(listenValue) {
+    if (typeof listenValue !== "string") return { host: "", port: "" };
+
+    const value = listenValue.trim().toLowerCase();
+    if (value.length === 0) return { host: "", port: "" };
+
+    const match = value.match(/^(?:\[([^\]]*)\]|([^:\]]*))(?::(\d+))?$/);
+    if (!match) return { host: "", port: "" };
+
+    return { host: canonicalIp((match[1] ?? match[2] ?? "").trim()), port: match[3] ?? "" };
+}
+
+/**
+ * Checks whether host is a loopback address (127.0.0.0/8, ::1, ::ffff:127.0.0.1, localhost).
+ */
+export function isLoopbackHost(host) {
+    return (
+        host === "localhost" ||
+        host === "::1" ||
+        host === "::ffff:127.0.0.1" ||
+        /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+    );
+}
+
+/**
+ * Checks whether a parsed DNS target points to a local dns.listen socket.
+ */
+export function isLocalListenTarget(target, listen) {
+    if (!listen || !listen.port || listen.port.length === 0) return false;
+    if (!target || !target.host || target.host.length === 0 || target.port !== listen.port) return false;
+    if (target.host === listen.host) return true;
+
+    const listenHost = listen.host;
+    return (
+        isLoopbackHost(target.host) &&
+        (listenHost.length === 0 || listenHost === "0.0.0.0" || listenHost === "::" || isLoopbackHost(listenHost))
+    );
+}
+
+/**
+ * Checks whether a single DNS string points to the local dns.listen socket.
+ */
+export function isLocalListenDns(dns, listen) {
+    if (dns == null) return false;
+    return isLocalListenTarget(parseDnsAddress(dns), listen);
+}
+
+function isSingleLocalListenDns(dnsValue, listen) {
+    const dnsList = toDnsList(dnsValue);
+    return dnsList.length === 1 && isLocalListenDns(dnsList[0], listen);
+}
+
+/**
+ * Checks whether a DNS server address belongs to known public DNS, system DNS,
+ * or (when listen is provided) the local dns.listen socket.
+ */
+export function isCommonDns(dns, listen) {
     if (!dns) return true;
     const raw = String(dns).trim().toLowerCase();
     if (raw === "system" || raw === "system://" || raw === "dhcp" || raw === "") return true;
 
-    let stripped = raw;
-    const hashIdx = stripped.indexOf("#");
-    if (hashIdx !== -1) stripped = stripped.slice(0, hashIdx).trim();
+    const target = parseDnsAddress(raw);
+    const parsedListen = typeof listen === "string" ? parseListenValue(listen) : listen;
+    if (parsedListen && isLocalListenTarget(target, parsedListen)) return true;
 
-    return COMMON_DNS_REGEX.test(stripped);
+    return (
+        target.host.length > 0 &&
+        (COMMON_DNS_IPS.has(target.host) || COMMON_DNS_KEYWORDS.some((keyword) => target.host.includes(keyword)))
+    );
 }
 
 /**
@@ -336,21 +485,6 @@ export function stripDnsSuffix(dns) {
     }
 
     return prefix;
-}
-
-/**
- * Checks whether a server address is IPv4 or IPv6.
- */
-export function isIpAddress(server) {
-    if (typeof server !== "string") return false;
-    const s = server.trim();
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
-        return s.split(".").every((part) => {
-            const n = Number(part);
-            return n >= 0 && n <= 255;
-        });
-    }
-    return s.includes(":") || s.startsWith("[");
 }
 
 /**
@@ -403,6 +537,106 @@ export function matchDomainPattern(pattern, domains) {
 }
 
 /**
+ * Precompiles a set of node domains into an O(1)/indexed matcher for exact,
+ * `+.`, `.`, and wildcard (`*`) domain patterns.
+ */
+export function createDomainMatcher(domains) {
+    const exact = new Set();
+    const suffixes = new Set();
+    const properSuffixes = new Set();
+    const splitDomains = [];
+
+    for (const raw of domains || []) {
+        if (typeof raw !== "string" || !raw) continue;
+        const domain = raw.toLowerCase();
+        if (exact.has(domain)) continue;
+        exact.add(domain);
+        const parts = domain.split(".");
+        splitDomains.push(parts);
+        suffixes.add(domain);
+        for (let i = 1; i < parts.length; i++) {
+            const suffix = parts.slice(i).join(".");
+            suffixes.add(suffix);
+            properSuffixes.add(suffix);
+        }
+    }
+
+    let wildcardIndex = null;
+    const candidatesOf = (key) => {
+        if (!wildcardIndex) {
+            wildcardIndex = new Map();
+            for (const parts of splitDomains) {
+                for (let i = 0; i <= parts.length; i++) {
+                    const indexKey = `${parts.length}:${parts.slice(i).join(".")}`;
+                    const list = wildcardIndex.get(indexKey);
+                    if (list) list.push(parts);
+                    else wildcardIndex.set(indexKey, [parts]);
+                }
+            }
+        }
+        return wildcardIndex.get(key) || [];
+    };
+
+    return (rawPattern) => {
+        if (!rawPattern) return false;
+        const pattern = String(rawPattern).toLowerCase();
+        if (pattern.startsWith("+.")) return suffixes.has(pattern.slice(2));
+        if (pattern.startsWith(".")) return properSuffixes.has(pattern.slice(1));
+        if (!pattern.includes("*")) return exact.has(pattern);
+
+        const patternParts = pattern.split(".");
+        const key = `${patternParts.length}:${patternParts.slice(patternParts.lastIndexOf("*") + 1).join(".")}`;
+        return candidatesOf(key).some((parts) =>
+            patternParts.every((part, index) => part === "*" || part === parts[index]),
+        );
+    };
+}
+
+/**
+ * Precompiles sorted hosts entries into indexed lookup maps (exact > +. > . > *).
+ */
+export function createHostFinder(hostEntries) {
+    const exact = new Map();
+    const plus = new Map();
+    const dot = new Map();
+    const wildcards = [];
+
+    hostEntries.forEach((entry, index) => {
+        const pattern = entry[0].toLowerCase();
+        const level = hostSpecificity(pattern);
+        if (level === 0) {
+            wildcards.push(entry);
+            return;
+        }
+        const [map, key] =
+            level === 3 ? [exact, pattern] : level === 2 ? [plus, pattern.slice(2)] : [dot, pattern.slice(1)];
+        if (!map.has(key)) map.set(key, { entry, index });
+    });
+
+    const firstOf = (map, keys) => {
+        let found = null;
+        for (const key of keys) {
+            const item = map.get(key);
+            if (item && (!found || item.index < found.index)) found = item;
+        }
+        return found?.entry;
+    };
+
+    return (domain) => {
+        const exactEntry = exact.get(domain)?.entry;
+        if (exactEntry) return exactEntry;
+
+        const parts = domain.split(".");
+        const suffixes = parts.map((_, i) => parts.slice(i).join("."));
+        return (
+            firstOf(plus, suffixes) ??
+            firstOf(dot, suffixes.slice(1)) ??
+            wildcards.find(([pattern]) => matchDomainPattern(pattern, domain))
+        );
+    };
+}
+
+/**
  * Rewrites proxy.server to target IP if hosts mappings match the node server domain.
  * Automatically preserves the original domain in servername/sni to avoid TLS failures.
  */
@@ -425,6 +659,7 @@ export function applyHostsToProxies(proxies, hosts) {
         return typeof val === "string" && val.length > 0 ? val : null;
     };
 
+    const findHost = createHostFinder(hostEntries);
     const resolveCache = new Map();
     const resolve = (server) => {
         const cached = resolveCache.get(server);
@@ -435,7 +670,7 @@ export function applyHostsToProxies(proxies, hosts) {
         let result = server;
         while (!seen.has(current)) {
             seen.add(current);
-            const entry = hostEntries.find(([pat]) => matchDomainPattern(pat, current));
+            const entry = findHost(current);
             const target = entry && targetOf(entry[1]);
             if (!target) break;
             result = target;
@@ -551,7 +786,12 @@ export function simplifyDomainPolicy(policy) {
 
 /**
  * Extracts genuinely private DNS servers, policies, and fake-ip-filters for node domains,
- * filtering out generic public DNS.
+ * filtering out generic public DNS and local listen loops.
+ *
+ * Hosts rewriting condition (any one triggers rewriting):
+ * 1. proxy-server-nameserver is absent or empty
+ * 2. proxy-server-nameserver has a single DNS pointing to local dns.listen
+ * 3. A node domain's policy has a single DNS pointing to local dns.listen
  */
 export function extractPrivateDns(originalDns, proxies, hosts) {
     if (!originalDns || typeof originalDns !== "object") {
@@ -559,26 +799,33 @@ export function extractPrivateDns(originalDns, proxies, hosts) {
             privateDNS: [],
             proxyServerPolicy: {},
             proxyFakeIpFilter: [],
-            shouldRewriteByHosts: false,
+            shouldRewriteByHosts: true,
         };
     }
 
-    const proxyServerNameservers = Array.isArray(originalDns["proxy-server-nameserver"])
-        ? originalDns["proxy-server-nameserver"]
-        : [];
-    const listenValue = typeof originalDns.listen === "string" ? originalDns.listen : "";
+    const listen = parseListenValue(originalDns.listen);
+    const proxyServerNameservers = toDnsList(originalDns["proxy-server-nameserver"]);
 
-    // Hosts rewriting condition: single proxy-server-nameserver matching listen or 127.0.0.1
+    const policyEntries = Object.entries({
+        ...(originalDns["nameserver-policy"] || {}),
+        ...(originalDns["proxy-server-nameserver-policy"] || {}),
+    });
+
+    const originalProxyDomains = new Set(
+        (proxies || [])
+            .filter((p) => p && typeof p.server === "string")
+            .map((p) => p.server.toLowerCase())
+            .filter((server) => !isIpAddress(server)),
+    );
+    const isOriginalProxyDomain = createDomainMatcher(originalProxyDomains);
+
+    const shouldRewriteByPsn =
+        proxyServerNameservers.length === 1 && isLocalListenDns(proxyServerNameservers[0], listen);
+    const shouldRewriteByPolicy = policyEntries.some(
+        ([domain, dns]) => isOriginalProxyDomain(domain) && isSingleLocalListenDns(dns, listen),
+    );
     const shouldRewriteByHosts =
-        proxyServerNameservers.length === 1 &&
-        listenValue.length > 0 &&
-        (proxyServerNameservers.some((dns) =>
-            String(dns).toLowerCase().includes(listenValue.toLowerCase()),
-        ) ||
-            (listenValue.includes("0.0.0.0") &&
-                proxyServerNameservers.some((dns) =>
-                    String(dns).toLowerCase().includes("127.0.0.1"),
-                )));
+        proxyServerNameservers.length === 0 || shouldRewriteByPsn || shouldRewriteByPolicy;
 
     const effectiveProxies = shouldRewriteByHosts && hosts
         ? applyHostsToProxies(proxies, hosts)
@@ -590,36 +837,33 @@ export function extractPrivateDns(originalDns, proxies, hosts) {
             .map((p) => p.server.toLowerCase())
             .filter((server) => !isIpAddress(server)),
     );
+    const matchProxyDomain = createDomainMatcher(proxyDomains);
 
-    const privateProxyServerNameservers = shouldRewriteByHosts ? [] : proxyServerNameservers;
-
-    const nameservers = Array.isArray(originalDns.nameserver) ? originalDns.nameserver : [];
+    const nameservers = toDnsList(originalDns.nameserver);
     const privateDNS = [
         ...new Set(
-            [...nameservers, ...privateProxyServerNameservers]
+            [...nameservers, ...proxyServerNameservers]
                 .map(stripDnsSuffix)
-                .filter((dns) => dns.length > 0 && !isCommonDns(dns)),
+                .filter((dns) => dns.length > 0 && !isCommonDns(dns, listen)),
         ),
     ];
 
     const matchedProxyPolicy = {};
-    const policySources = {
-        ...(originalDns["nameserver-policy"] || {}),
-        ...(originalDns["proxy-server-nameserver-policy"] || {}),
-    };
-
-    for (const [domain, dns] of Object.entries(policySources)) {
-        if (!matchDomainPattern(domain, proxyDomains)) continue;
-        const stripedDns = Array.isArray(dns)
-            ? dns.map(stripDnsSuffix).filter((d) => d.length > 0)
-            : stripDnsSuffix(dns);
-        if (Array.isArray(stripedDns) && stripedDns.length === 0) continue;
-        matchedProxyPolicy[domain] = stripedDns;
+    for (const [domain, dns] of policyEntries) {
+        if (!matchProxyDomain(domain) || dns == null) continue;
+        const dnsList = toDnsList(dns)
+            .map(stripDnsSuffix)
+            .filter((d) => d.length > 0);
+        if (dnsList.length === 0 || dnsList.some((item) => isLocalListenDns(item, listen))) continue;
+        matchedProxyPolicy[domain] = Array.isArray(dns) ? dnsList : dnsList[0];
     }
 
-    if (privateDNS.length > 0 && Object.keys(matchedProxyPolicy).length === 0) {
+    if (privateDNS.length > 0) {
+        const coveredPatterns = Object.keys(matchedProxyPolicy);
         for (const domain of proxyDomains) {
-            matchedProxyPolicy[domain] = privateDNS;
+            if (!coveredPatterns.some((pattern) => matchDomainPattern(pattern, domain))) {
+                matchedProxyPolicy[domain] = privateDNS;
+            }
         }
     }
 
@@ -634,10 +878,7 @@ export function extractPrivateDns(originalDns, proxies, hosts) {
     const originalFakeIpFilter = Array.isArray(originalDns["fake-ip-filter"])
         ? originalDns["fake-ip-filter"]
         : [];
-    const proxyFakeIpFilter = originalFakeIpFilter.filter((pattern) => {
-        const p = String(pattern);
-        return matchDomainPattern(p, proxyDomains);
-    });
+    const proxyFakeIpFilter = originalFakeIpFilter.filter((pattern) => matchProxyDomain(pattern));
 
     return {
         privateDNS,
@@ -649,12 +890,19 @@ export function extractPrivateDns(originalDns, proxies, hosts) {
 
 export default {
     COMMON_DNS_LIST,
-    COMMON_DNS_REGEX,
+    canonicalIp,
     isCommonDns,
     stripDnsSuffix,
     isIpAddress,
     hostSpecificity,
     matchDomainPattern,
+    createDomainMatcher,
+    createHostFinder,
+    parseDnsAddress,
+    parseListenValue,
+    isLoopbackHost,
+    isLocalListenTarget,
+    isLocalListenDns,
     applyHostsToProxies,
     simplifyDomainPolicy,
     extractPrivateDns,

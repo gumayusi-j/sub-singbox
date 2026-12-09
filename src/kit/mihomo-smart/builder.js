@@ -125,6 +125,9 @@ function formatClashProxyGroup(g) {
     if (g["empty-fallback"]) {
         lines.push("    empty-fallback: " + q(g["empty-fallback"]));
     }
+    if (g["exclude-type"]) {
+        lines.push("    exclude-type: " + q(g["exclude-type"]));
+    }
     if (g.hidden) lines.push("    hidden: true");
 
     lines.push("    proxies:");
@@ -167,16 +170,28 @@ export function buildMihomoSmartClash(proxyYaml, options) {
 
     const originalDns = opts.originalDns || (originalDoc && originalDoc.dns);
     const originalHosts = opts.originalHosts || (originalDoc && originalDoc.hosts);
-    const rawProxies = (originalDoc && Array.isArray(originalDoc.proxies)) ? originalDoc.proxies : [];
+    const rawProxies = (originalDoc && Array.isArray(originalDoc.proxies))
+        ? originalDoc.proxies.filter((p) => {
+            if (!p || typeof p.name !== "string") return false;
+            const type = String(p.type || "").toLowerCase();
+            return type !== "direct" && type !== "reject" && type !== "rematch";
+        })
+        : [];
 
     let extractedDns = opts.extractedDns;
     if (!extractedDns && originalDns) {
         extractedDns = extractPrivateDns(originalDns, rawProxies, originalHosts);
     }
 
+    const shouldRewriteByHosts = extractedDns ? extractedDns.shouldRewriteByHosts : true;
     let processedYaml = proxyYaml;
-    if (originalHosts && rawProxies.length > 0) {
-        const mapped = applyHostsToProxies(rawProxies, originalHosts);
+    if (rawProxies.length > 0 && (
+        (originalHosts && shouldRewriteByHosts) ||
+        rawProxies.length !== originalDoc.proxies.length
+    )) {
+        const mapped = originalHosts && shouldRewriteByHosts
+            ? applyHostsToProxies(rawProxies, originalHosts)
+            : rawProxies;
         processedYaml = safeDump({ proxies: mapped });
     }
 
@@ -279,6 +294,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
             name: "♻️ 自动选择",
             type: "url-test",
             tolerance: 50,
+            ...(opts.targetId !== "stash" ? { "exclude-type": "DIRECT" } : {}),
             icon: `${ICON_BASE_URL}Auto.svg`,
             proxies: validNames,
         },
@@ -287,6 +303,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
             name: "⚖️ 负载均衡",
             type: "load-balance",
             strategy: lbStrategy,
+            ...(opts.targetId !== "stash" ? { "exclude-type": "DIRECT" } : {}),
             icon: `${ICON_BASE_URL}RoundRobin.svg`,
             proxies: validNames,
         },
@@ -368,15 +385,33 @@ export function buildMihomoSmartClash(proxyYaml, options) {
     const rulesYaml = "rules:\n" + allRules.join("\n");
     const ruleProvidersYaml = formatRuleProviders(activeRuleProviders);
 
-    // Merge proxies: subscription proxies (filtered)
+    // Merge proxies: subscription proxies (filtered, stripping zero-width chars,
+    // built-in pseudo-types, and dangling dialer-proxy references)
     let cleanedProxiesSection = "";
     try {
         const doc = safeLoad(processedYaml);
         if (doc && Array.isArray(doc.proxies)) {
-            const filtered = doc.proxies.filter(
-                (p) => p && typeof p.name === "string" && !EXCLUDE_FILTER.test(p.name)
+            const nonBuiltin = doc.proxies.filter((p) => {
+                if (!p || typeof p.name !== "string") return false;
+                const type = String(p.type || "").toLowerCase();
+                return type !== "direct" && type !== "reject" && type !== "rematch";
+            });
+            const filtered = nonBuiltin.filter(
+                (p) => !EXCLUDE_FILTER.test(toMatchableName(p.name)),
             );
-            cleanedProxiesSection = safeDump({ proxies: filtered });
+            const effectiveProxies = filtered.length > 0 ? filtered : nonBuiltin;
+            const validDialerTargets = new Set([
+                ...effectiveProxies.map((p) => p.name),
+                ...allGroups.map((g) => g.name),
+            ]);
+            const sanitized = effectiveProxies.map((p) => {
+                const target = p["dialer-proxy"];
+                if (!target || validDialerTargets.has(target)) return p;
+                const copy = { ...p };
+                delete copy["dialer-proxy"];
+                return copy;
+            });
+            cleanedProxiesSection = safeDump({ proxies: sanitized });
         }
     } catch (_e) {}
 
@@ -426,6 +461,7 @@ export function header(options, dnsContext) {
         "ipv6: " + (opts.ipv6 !== false ? "true" : "false"),
         "tcp-concurrent: true",
         "unified-delay: true",
+        "keep-alive-interval: 60",
         "find-process-mode: strict",
         "global-client-fingerprint: chrome",
         "external-controller: 127.0.0.1:9090",

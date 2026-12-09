@@ -44,6 +44,14 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             expect(isCommonDns("45.76.12.34")).to.equal(false);
             expect(isCommonDns("tls://private-resolver.xyz")).to.equal(false);
         });
+
+        it("avoids substring false positives and canonicalizes IPv6 & local listen", function () {
+            expect(isCommonDns("11.1.1.10")).to.equal(false);
+            expect(isCommonDns("223.5.5.50")).to.equal(false);
+            expect(isCommonDns("2a09:0:0:0:0:0:0:0")).to.equal(true);
+            expect(isCommonDns("127.0.0.1:7874", "0.0.0.0:7874")).to.equal(true);
+            expect(isCommonDns("[::1]:7874", "[::]:7874")).to.equal(true);
+        });
     });
 
     describe("stripDnsSuffix", function () {
@@ -192,6 +200,34 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             // Simplified policy should cover node domains
             expect(extracted.proxyServerPolicy).to.have.property("+.airport.com");
             expect(extracted.proxyFakeIpFilter).to.include("*.airport.com");
+            expect(extracted.shouldRewriteByHosts).to.equal(false);
+        });
+
+        it("detects local listen loops, filters them from policy, and fills uncovered node domains", function () {
+            const originalDns = {
+                listen: "0.0.0.0:7874",
+                nameserver: ["10.0.0.53"],
+                "proxy-server-nameserver": ["127.0.0.1:7874"],
+                "nameserver-policy": {
+                    "hk01.airport.com": "127.0.0.1:7874",
+                    "us01.airport.com": "198.51.100.10",
+                },
+            };
+            const proxies = [
+                { name: "HK", server: "hk01.airport.com" },
+                { name: "US", server: "us01.airport.com" },
+                { name: "JP", server: "jp01.other.net" },
+            ];
+            const hosts = {
+                "hk01.airport.com": "104.21.5.10",
+            };
+
+            const extracted = extractPrivateDns(originalDns, proxies, hosts);
+            expect(extracted.shouldRewriteByHosts).to.equal(true);
+            expect(extracted.privateDNS).to.deep.equal(["10.0.0.53"]);
+            expect(extracted.proxyServerPolicy["hk01.airport.com"]).to.equal(undefined);
+            expect(extracted.proxyServerPolicy["us01.airport.com"]).to.equal("198.51.100.10");
+            expect(extracted.proxyServerPolicy["jp01.other.net"]).to.deep.equal(["10.0.0.53"]);
         });
     });
 
