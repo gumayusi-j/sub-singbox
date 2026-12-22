@@ -60,6 +60,7 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             expect(stripDnsSuffix("223.5.5.5#直连")).to.equal("223.5.5.5#DIRECT");
             expect(stripDnsSuffix("1.1.1.1#🚀 节点选择")).to.equal("1.1.1.1");
             expect(stripDnsSuffix("8.8.8.8")).to.equal("8.8.8.8");
+            expect(stripDnsSuffix("#DIRECT")).to.equal("");
         });
     });
 
@@ -68,8 +69,11 @@ describe("Common DNS filtering & Private DNS extraction", function () {
             expect(isIpAddress("1.1.1.1")).to.equal(true);
             expect(isIpAddress("255.255.255.255")).to.equal(true);
             expect(isIpAddress("999.1.1.1")).to.equal(false);
+            expect(isIpAddress("010.0.0.1")).to.equal(false);
             expect(isIpAddress("2001:4860:4860::8888")).to.equal(true);
+            expect(isIpAddress("[fe80::1%eth0]")).to.equal(true);
             expect(isIpAddress("node1.example.com")).to.equal(false);
+            expect(isIpAddress("node1.example.com:443")).to.equal(false);
         });
     });
 

@@ -344,14 +344,62 @@ export function canonicalIp(ip) {
  */
 export function isIpAddress(server) {
     if (typeof server !== "string") return false;
-    const s = server.trim();
-    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(s)) {
-        return s.split(".").every((part) => {
-            const n = Number(part);
-            return n >= 0 && n <= 255;
-        });
+    const value = server.trim();
+    if (value.length === 0) return false;
+
+    const isIpv4 = (str) => {
+        const octets = str.split(".");
+        return (
+            octets.length === 4 &&
+            octets.every((octet) => /^(?:0|[1-9]\d{0,2})$/.test(octet) && Number(octet) <= 255)
+        );
+    };
+
+    if (isIpv4(value)) return true;
+
+    let candidate = value;
+    if (candidate.startsWith("[") && candidate.endsWith("]")) {
+        candidate = candidate.slice(1, -1);
     }
-    return s.includes(":") || s.startsWith("[");
+    const zoneIndex = candidate.indexOf("%");
+    if (zoneIndex !== -1) {
+        const zone = candidate.slice(zoneIndex + 1);
+        if (zone.length === 0 || /[\s%]/.test(zone)) return false;
+        candidate = candidate.slice(0, zoneIndex);
+    }
+    if (!candidate.includes(":")) return false;
+
+    const sections = candidate.split("::");
+    if (sections.length > 2) return false;
+
+    const countGroups = (section, allowIpv4Tail) => {
+        if (section.length === 0) return 0;
+
+        const tokens = section.split(":");
+        let groups = 0;
+
+        for (let i = 0; i < tokens.length; i++) {
+            const token = tokens[i];
+            if (i === tokens.length - 1 && allowIpv4Tail && token.includes(".")) {
+                if (!isIpv4(token)) return null;
+                groups += 2;
+            } else if (/^[0-9a-fA-F]{1,4}$/.test(token)) {
+                groups += 1;
+            } else {
+                return null;
+            }
+        }
+
+        return groups;
+    };
+
+    if (sections.length === 2) {
+        const headGroups = countGroups(sections[0], false);
+        const tailGroups = countGroups(sections[1], true);
+        return headGroups !== null && tailGroups !== null && headGroups + tailGroups <= 7;
+    }
+
+    return countGroups(candidate, true) === 8;
 }
 
 const COMMON_DNS_IPS = new Set(
@@ -478,6 +526,8 @@ export function stripDnsSuffix(dns) {
     if (hashIndex === -1) return str;
 
     const prefix = str.slice(0, hashIndex).trim();
+    if (prefix.length === 0) return "";
+
     const suffix = str.slice(hashIndex + 1).toLowerCase().trim();
 
     if (suffix.includes("direct") || suffix.includes("直连")) {
@@ -875,9 +925,7 @@ export function extractPrivateDns(originalDns, proxies, hosts) {
             ? simplifyDomainPolicy(matchedProxyPolicy)
             : matchedProxyPolicy;
 
-    const originalFakeIpFilter = Array.isArray(originalDns["fake-ip-filter"])
-        ? originalDns["fake-ip-filter"]
-        : [];
+    const originalFakeIpFilter = toDnsList(originalDns["fake-ip-filter"]);
     const proxyFakeIpFilter = originalFakeIpFilter.filter((pattern) => matchProxyDomain(pattern));
 
     return {

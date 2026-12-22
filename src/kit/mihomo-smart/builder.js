@@ -8,6 +8,7 @@ import {
     ICON_BASE_URL,
     REGION_DEFINITIONS,
     RATE_REGION_DEFINITIONS,
+    HOME_REGION_DEFINITIONS,
     ALL_REGION_DEFINITIONS,
     EXCLUDE_FILTER,
     BASE_RULE_PROVIDERS,
@@ -18,6 +19,7 @@ import {
     GROUP_BASE_OPTION,
     LOW_RATE_REGION_NAME,
     HIGH_RATE_REGION_NAME,
+    HOME_REGION_NAME,
     MANUAL_SELECT_NAME,
     OTHER_REGION_NAME,
     toMatchableName,
@@ -38,12 +40,15 @@ function dedupe(arr) {
     return out;
 }
 
+function isValidProxyName(name) {
+    if (!name || typeof name !== "string") return false;
+    const matchableName = toMatchableName(name);
+    const isRegionProxy = REGION_DEFINITIONS.some((r) => r.regex.test(matchableName));
+    return isRegionProxy || !EXCLUDE_FILTER.test(matchableName);
+}
+
 export function filterNodeNames(nodeNames) {
-    return (nodeNames || []).filter((name) => {
-        if (!name || typeof name !== "string") return false;
-        const matchableName = toMatchableName(name);
-        return !EXCLUDE_FILTER.test(matchableName);
-    });
+    return (nodeNames || []).filter(isValidProxyName);
 }
 
 export function extractNodeNames(proxyYaml) {
@@ -73,10 +78,12 @@ function classifyNodes(nodeNames) {
     }
     let lowRateNodes = [];
     let highRateNodes = [];
+    let homeNodes = [];
     const otherNodes = [];
 
     const lowRateDef = RATE_REGION_DEFINITIONS.find((r) => r.name === LOW_RATE_REGION_NAME);
     const highRateDef = RATE_REGION_DEFINITIONS.find((r) => r.name === HIGH_RATE_REGION_NAME);
+    const homeDef = HOME_REGION_DEFINITIONS.find((r) => r.name === HOME_REGION_NAME);
 
     for (const name of nodeNames) {
         const matchableName = toMatchableName(name);
@@ -94,6 +101,9 @@ function classifyNodes(nodeNames) {
         if (highRateDef && highRateDef.regex.test(matchableName)) {
             highRateNodes.push(name);
         }
+        if (homeDef && homeDef.regex.test(matchableName)) {
+            homeNodes.push(name);
+        }
 
         if (!matchedRegion) {
             otherNodes.push(name);
@@ -104,6 +114,7 @@ function classifyNodes(nodeNames) {
         regionMap,
         lowRateNodes: dedupe(lowRateNodes),
         highRateNodes: dedupe(highRateNodes),
+        homeNodes: dedupe(homeNodes),
         otherNodes: dedupe(otherNodes),
     };
 }
@@ -209,7 +220,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
     const filteredNames = filterNodeNames(rawNames);
     const validNames = filteredNames.length > 0 ? filteredNames : rawNames;
 
-    const { regionMap, lowRateNodes, highRateNodes, otherNodes } = classifyNodes(validNames);
+    const { regionMap, lowRateNodes, highRateNodes, homeNodes, otherNodes } = classifyNodes(validNames);
 
     // 1. Build Flat Region Groups (Single-layer url-test auto-select groups)
     const generatedRegionGroups = [];
@@ -266,6 +277,17 @@ export function buildMihomoSmartClash(proxyYaml, options) {
             proxies: highRateNodes,
         });
         availableRegionNames.push(HIGH_RATE_REGION_NAME);
+    }
+
+    if (homeNodes.length > 0) {
+        generatedRegionGroups.push({
+            ...GROUP_BASE_OPTION,
+            name: HOME_REGION_NAME,
+            type: "select",
+            icon: `${ICON_BASE_URL}Home.svg`,
+            proxies: homeNodes,
+        });
+        availableRegionNames.push(HOME_REGION_NAME);
     }
 
     // 2. Base Groups (🚀 节点选择, 🎯 手动选择, ♻️ 自动选择, ⚖️ 负载均衡)
@@ -380,6 +402,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
         "RULE-SET,private_ip,DIRECT",
         ...functionalIpRules,
         "MATCH,🐟 漏网之鱼",
+        ...(opts.targetId !== "stash" ? ["NETWORK,UDP,REJECT"] : []),
     ].map((r) => "  - " + r);
 
     const rulesYaml = "rules:\n" + allRules.join("\n");
@@ -396,9 +419,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
                 const type = String(p.type || "").toLowerCase();
                 return type !== "direct" && type !== "reject" && type !== "rematch";
             });
-            const filtered = nonBuiltin.filter(
-                (p) => !EXCLUDE_FILTER.test(toMatchableName(p.name)),
-            );
+            const filtered = nonBuiltin.filter((p) => isValidProxyName(p.name));
             const effectiveProxies = filtered.length > 0 ? filtered : nonBuiltin;
             const validDialerTargets = new Set([
                 ...effectiveProxies.map((p) => p.name),
@@ -540,14 +561,25 @@ export function header(options, dnsContext) {
         }
     }
 
+    const foreignNameservers =
+        opts.targetId === "stash"
+            ? [
+                  "    - https://cloudflare-dns.com/dns-query",
+                  "    - https://dns.google/dns-query",
+              ]
+            : [
+                  "    - 1.1.1.1#🚀 节点选择",
+                  "    - https://dns.google/dns-query#🚀 节点选择",
+              ];
+
     lines.push(
         "  nameserver:",
-        "    - https://cloudflare-dns.com/dns-query",
-        "    - https://dns.google/dns-query",
+        ...foreignNameservers,
         "  direct-nameserver:",
         ...localDnsList.map((d) => "    - " + d),
         "  direct-nameserver-follow-policy: true",
         "  nameserver-policy:",
+        "    '*': system",
         "    'rule-set:private': system",
         "    'rule-set:douyin':",
         "      - system",

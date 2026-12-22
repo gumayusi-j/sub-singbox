@@ -44,7 +44,7 @@ export const REGION_DEFINITIONS = [
     {
         name: "🇰🇷 韩国",
         flag: "🇰🇷",
-        regex: /🇰🇷|韩国|韓國|首尔|首爾|(?<![A-Za-z])(KOR?|KR)(?![A-Za-z])|korea/i,
+        regex: /🇰🇷|韩国|韓國|南韩|首尔|首爾|釜山|(?<![A-Za-z])(KOR?|KR)(?![A-Za-z])|korea|seoul/i,
         icon: "https://fastly.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/Korea.png",
     },
 ];
@@ -62,6 +62,7 @@ export function toMatchableName(name) {
 
 export const LOW_RATE_REGION_NAME = "💰 低倍率节点";
 export const HIGH_RATE_REGION_NAME = "💎 高倍率节点";
+export const HOME_REGION_NAME = "🏠 家宽节点";
 export const MANUAL_SELECT_NAME = "🎯 手动选择";
 export const OTHER_REGION_NAME = "🌍 其他地区";
 
@@ -69,7 +70,7 @@ export const RATE_REGION_DEFINITIONS = [
     {
         name: LOW_RATE_REGION_NAME,
         regex:
-            /^(?!.*(?:剩|期)).*(?:(?<![\d.])0(\.[0-5]|[*×✕✖⨯⨉x倍]))|(?:[*×✕✖⨯⨉x]0)|^(?!.*(?:客户端|软件)).*下载|低倍|免费|(?<![A-Za-z])free(?![A-Za-z])/i,
+            /^(?!.*(?:剩|期)).*(?:(?<![\d.])0(\.[0-5]|[*×✕✖⨯⨉x倍]))|(?:[*×✕✖⨯⨉x]0)|^(?!.*(?:客户端|软件)).*下载|低倍|免费|实验性|(?<![A-Za-z])free(?![A-Za-z])/i,
         icon: `${ICON_BASE_URL}Available.svg`,
     },
     {
@@ -80,7 +81,19 @@ export const RATE_REGION_DEFINITIONS = [
     },
 ];
 
-export const ALL_REGION_DEFINITIONS = [...REGION_DEFINITIONS, ...RATE_REGION_DEFINITIONS];
+export const HOME_REGION_DEFINITIONS = [
+    {
+        name: HOME_REGION_NAME,
+        regex: /家宽|住宅|原生\s*IP|家庭宽带|\bISP\b|\bRES\b|residential/i,
+        icon: `${ICON_BASE_URL}Home.svg`,
+    },
+];
+
+export const ALL_REGION_DEFINITIONS = [
+    ...REGION_DEFINITIONS,
+    ...RATE_REGION_DEFINITIONS,
+    ...HOME_REGION_DEFINITIONS,
+];
 
 // Common options for rule providers
 const ruleProviderCommonDomain = {

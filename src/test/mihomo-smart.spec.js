@@ -124,8 +124,9 @@ describe("Mihomo Smart Preset (AIsouler/MyClash reference - streamlined)", funct
             expect(configYaml).to.not.include("cn_additional");
             expect(configYaml).to.not.include("epicgames");
             expect(configYaml).to.include("- RULE-SET,ai,AI");
-            expect(configYaml).to.include("- RULE-SET,telegram_ip,Telegram\n  - MATCH,🐟 漏网之鱼");
-            expect(configYaml).to.include("- MATCH,🐟 漏网之鱼");
+            expect(configYaml).to.include("- RULE-SET,telegram_ip,Telegram\n  - MATCH,🐟 漏网之鱼\n  - NETWORK,UDP,REJECT");
+            expect(configYaml).to.include("1.1.1.1#🚀 节点选择");
+            expect(configYaml).to.include("'*': system");
             expect(configYaml).to.include("AND,((NETWORK,UDP),(DST-PORT,443)");
             expect(configYaml).to.include('- "rule-set:cn"');
             expect(configYaml).to.include("180.184.1.1#DIRECT");
@@ -297,6 +298,41 @@ proxies:
             const configYaml = assembleClash(yaml, preset);
             expect(configYaml).to.include("server: hk01.airport.com");
             expect(configYaml).to.not.include("server: 104.21.5.10");
+        });
+
+        it("keeps region proxies matching exclude keywords, creates home group, and gates Stash-unsafe rules", function () {
+            const yaml = `proxies:
+  - name: "🇭🇰 香港-官网备用 01"
+    type: ss
+    server: 1.1.1.1
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+  - name: "🇺🇸 美国-家宽原生 01"
+    type: ss
+    server: 2.2.2.2
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+  - name: "🇯🇵 日本-实验性 01"
+    type: ss
+    server: 3.3.3.3
+    port: 8388
+    cipher: aes-128-gcm
+    password: test
+`;
+            const preset = findPreset("mihomo-smart");
+            const mihomoYaml = assembleClash(yaml, preset);
+            expect(mihomoYaml).to.include("🇭🇰 香港-官网备用 01");
+            expect(mihomoYaml).to.include('- name: "🏠 家宽节点"');
+            expect(mihomoYaml).to.include("🇺🇸 美国-家宽原生 01");
+            expect(mihomoYaml).to.include('- name: "💰 低倍率节点"');
+            expect(mihomoYaml).to.include("🇯🇵 日本-实验性 01");
+            expect(mihomoYaml).to.include("NETWORK,UDP,REJECT");
+
+            const stashYaml = assembleClash(yaml, preset, { targetId: "stash" });
+            expect(stashYaml).to.not.include("NETWORK,UDP,REJECT");
+            expect(stashYaml).to.not.include("1.1.1.1#🚀 节点选择");
         });
     });
 });
