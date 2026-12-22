@@ -55,21 +55,75 @@ function hasNonBlankValue(value) {
     return value != null && `${value}`.trim().length > 0;
 }
 
-function formatSurgeAlpn(alpn) {
+const SURGE_QUIC_TYPES = new Set(['hysteria2', 'tuic']);
+
+function formatSurgeAlpn(alpn, isQuic = false) {
     const values = Array.isArray(alpn)
         ? alpn
         : stripSurgeQuotes(`${alpn || ''}`).split(',');
 
-    return values
+    let normalized = values
         .filter((item) => item != null)
         .map((item) => String(stripSurgeQuotes(item)).trim())
-        .filter((item) => item !== '')
-        .join(',');
+        .filter((item) => item !== '');
+
+    if (isQuic) {
+        normalized = normalized.filter(
+            (item) => !['h2', 'http/1.1', 'http/1.0'].includes(item.toLowerCase()),
+        );
+        if (normalized.length === 1 && normalized[0].toLowerCase() === 'h3') {
+            return '';
+        }
+    }
+
+    return normalized.join(',');
 }
 
 function appendAlpn(result, proxy) {
-    const alpn = formatSurgeAlpn(proxy.alpn);
+    const alpn = formatSurgeAlpn(proxy.alpn, SURGE_QUIC_TYPES.has(proxy.type));
     if (alpn) result.append(`,alpn="${alpn}"`);
+}
+
+function surgeClientFingerprint(fp) {
+    const value = String(fp || '').trim().toLowerCase();
+    switch (value) {
+        case 'chrome':
+        case 'chromium':
+        case 'edge':
+        case '360':
+        case 'qq':
+            return 'chromium-155';
+        case 'safari':
+        case 'ios':
+        case 'apple':
+            return 'apple-26';
+        default:
+            return '';
+    }
+}
+
+function surgeAppliesClientFingerprint(proxy) {
+    switch (proxy.type) {
+        case 'trojan':
+        case 'anytls':
+            return true;
+        case 'http':
+        case 'socks5':
+        case 'vmess':
+            return Boolean(proxy.tls);
+        case 'vless':
+            return Boolean(proxy.tls || proxy['reality-opts']);
+        case 'trusttunnel':
+            return !proxy.quic;
+        default:
+            return false;
+    }
+}
+
+function appendSurgeClientFingerprint(result, proxy) {
+    if (!surgeAppliesClientFingerprint(proxy)) return;
+    const fp = surgeClientFingerprint(proxy['client-fingerprint']);
+    if (fp) result.append(`,client-fingerprint=${fp}`);
 }
 
 function getShadowTLSAlpn(proxy) {
@@ -133,6 +187,7 @@ function appendTlsProxyParams(result, proxy, enabled = true) {
     ) {
         result.append(`,client-cert=${quoteSurgeValue(clientCert)}`);
     }
+    appendSurgeClientFingerprint(result, proxy);
 }
 
 function appendSshPrivateKey(result, proxy) {
@@ -784,6 +839,7 @@ function appendVlessParams(result, proxy) {
         }
         result.appendIfPresent(`,sni="${proxy.sni}"`, 'sni');
         appendAlpn(result, proxy);
+        appendSurgeClientFingerprint(result, proxy);
     } else {
         result.appendIfPresent(`,tls=${proxy.tls}`, 'tls');
         appendTlsProxyParams(result, proxy, Boolean(tls));
@@ -1317,6 +1373,13 @@ private-key = ${proxy['private-key']}`);
 
     if (ip_version === 'prefer-v6') {
         result.append(`\nprefer-ipv6 = true`);
+    }
+    const peerPassthroughPorts = proxy['peer-passthrough-ports'];
+    const peerPassthroughPortsValue = Array.isArray(peerPassthroughPorts)
+        ? peerPassthroughPorts.join(', ')
+        : peerPassthroughPorts;
+    if (hasNonBlankValue(peerPassthroughPortsValue)) {
+        result.append(`\npeer-passthrough-ports = ${peerPassthroughPortsValue}`);
     }
     const allowedIps = Array.isArray(proxy['allowed-ips'])
         ? proxy['allowed-ips'].join(',')

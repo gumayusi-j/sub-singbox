@@ -1,5 +1,6 @@
 import { Base64 } from 'js-base64';
 import { Buffer } from 'buffer';
+import { domainToASCII } from 'url';
 import rs from '@/utils/rs';
 import YAML from '@/utils/yaml';
 import download, { downloadFile } from '@/utils/download';
@@ -26,6 +27,7 @@ import PROXY_PROCESSORS, {
 import PROXY_PREPROCESSORS from './preprocessors';
 import PROXY_PRODUCERS from './producers';
 import PROXY_PARSERS from './parsers';
+import { getNaiveProtocol } from './naive';
 import $ from '@/core/app';
 import { FILES_KEY, MODULES_KEY } from '@/constants';
 import { findByName } from '@/utils/database';
@@ -580,6 +582,8 @@ function produce(proxies, targetPlatform, type, opts = {}) {
     });
 
     proxies = proxies.map((proxy) => {
+        // Preserve the source options when scripts export the same Naive node twice.
+        if (proxy.type === 'naive') proxy = { ...proxy };
         proxy._resolved = proxy.resolved;
 
         if (isIniCommentSensitiveTarget && typeof proxy.name === 'string') {
@@ -851,9 +855,12 @@ function lastParse(proxy) {
     if (proxy.network === 'xhttp') {
         inferLoonRealityMlkem(proxy['xhttp-opts']?.['download-settings']);
     }
-    proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
-        typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,
-    );
+    // CONNECT-UDP and NaiveProxy UDP over TCP are opt-in.
+    if (!['h2-connect', 'naive'].includes(proxy.type) || proxy.udp != null) {
+        proxy.udp = ![false, 0, '0', 'false', 'off'].includes(
+            typeof proxy.udp === 'string' ? proxy.udp.toLowerCase() : proxy.udp,
+        );
+    }
     if (typeof proxy.cipher === 'string') {
         proxy.cipher = proxy.cipher.toLowerCase();
     }
@@ -1026,7 +1033,9 @@ function lastParse(proxy) {
             proxy['packet-encoding'] = 'packetaddr';
         }
     }
-    if (
+    if (proxy.type === 'naive') {
+        proxy.tls = getNaiveProtocol(proxy) !== 'http';
+    } else if (
         [
             'trojan',
             'tuic',
@@ -1036,7 +1045,6 @@ function lastParse(proxy) {
             'anytls',
             'trusttunnel',
             'h2-connect',
-            'naive',
             'masque',
             'shadowquic',
         ].includes(proxy.type)
@@ -1262,7 +1270,31 @@ function lastParse(proxy) {
         }
         normalizeWireGuardInterface(proxy);
     }
+    if (typeof proxy.server === 'string') {
+        proxy.server = toAsciiHost(proxy.server);
+    }
+    if (typeof proxy.sni === 'string' && proxy.sni !== 'off') {
+        proxy.sni = toAsciiHost(proxy.sni);
+    }
     return proxy;
+}
+
+function toAsciiHost(rawHost) {
+    if (typeof rawHost !== 'string') return rawHost;
+    let host = rawHost.trim();
+    if (!host) return host;
+    if (host.includes('%')) {
+        try {
+            host = decodeURIComponent(host);
+        } catch (_e) {}
+    }
+    if (isIPv4(host) || isIPv6(host)) return host;
+    const unwrapped =
+        host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+    if (isIPv6(unwrapped)) return unwrapped;
+    if (/^[\x00-\x7F]+$/.test(host)) return host;
+    const ascii = domainToASCII(host);
+    return ascii || host;
 }
 
 function isIP(ip) {

@@ -1,7 +1,7 @@
 /* eslint-disable no-case-declarations */
 const targetPlatform = 'Loon';
 import { isPresent, Result } from './utils';
-import { isIPv4, isIPv6 } from '@/utils';
+import { getIfNotBlank, isIPv4, isIPv6 } from '@/utils';
 import $ from '@/core/app';
 import { formatLoonVmessSecurity } from '../vmess-security';
 
@@ -13,8 +13,7 @@ const ipVersions = {
     'ipv6-prefer': 'prefer-v6',
 };
 
-export default function Loon_Producer() {
-    const produce = (proxy, type, opts = {}) => {
+function produce(proxy, type, opts = {}) {
         if (
             ['ws'].includes(proxy.network) &&
             proxy['ws-opts']?.['v2ray-http-upgrade']
@@ -56,7 +55,28 @@ export default function Loon_Producer() {
             `Platform ${targetPlatform} does not support proxy type: ${proxy.type}`,
         );
     };
-    return { produce };
+export default function Loon_Producer() {
+    return {
+        produce: (proxy, type, opts = {}) => {
+            let result = produce(proxy, type, opts);
+            const interfaceName = getIfNotBlank(
+                proxy.interface ?? proxy['interface-name'],
+            )?.trim();
+            if (interfaceName) {
+                result += `,interface=${loonValue(interfaceName)}`;
+            }
+            const allowOther = proxy['allow-other-interface'];
+            if ([true, false, 'true', 'false'].includes(allowOther)) {
+                result += `,allow-other-interface=${allowOther}`;
+            }
+            return result;
+        },
+    };
+}
+
+function loonValue(value) {
+    const str = String(value);
+    return /[\s,"]/.test(str) ? loonQuoted(str) : str;
 }
 
 function appendTlsProfile(result, proxy) {
@@ -336,7 +356,7 @@ function trojan(proxy) {
         appendReality(result, proxy);
     } else {
         // sni
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
         result.appendIfPresent(
             `,tls-cert-sha256=${proxy['tls-fingerprint']}`,
             'tls-fingerprint',
@@ -398,7 +418,7 @@ function anytls(proxy) {
         appendReality(result, proxy);
     } else {
         // sni
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
         result.appendIfPresent(
             `,tls-cert-sha256=${proxy['tls-fingerprint']}`,
             'tls-fingerprint',
@@ -493,10 +513,10 @@ function vmess(proxy) {
             `,short-id=${proxy['reality-opts']['short-id']}`,
             'reality-opts.short-id',
         );
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
     } else {
         // sni
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
         result.appendIfPresent(
             `,tls-cert-sha256=${proxy['tls-fingerprint']}`,
             'tls-fingerprint',
@@ -610,10 +630,10 @@ function vless(proxy) {
             `,short-id=${proxy['reality-opts']['short-id']}`,
             'reality-opts.short-id',
         );
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
     } else {
         // sni
-        result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+        result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
         result.appendIfPresent(
             `,tls-cert-sha256=${proxy['tls-fingerprint']}`,
             'tls-fingerprint',
@@ -815,7 +835,7 @@ function hysteria2(proxy) {
     }
 
     // sni
-    result.appendIfPresent(`,tls-name=${proxy.sni}`, 'sni');
+    result.appendIfPresent(`,sni=${proxy.sni}`, 'sni');
     result.appendIfPresent(
         `,tls-cert-sha256=${proxy['tls-fingerprint']}`,
         'tls-fingerprint',

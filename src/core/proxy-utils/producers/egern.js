@@ -1,37 +1,42 @@
 import $ from '@/core/app';
+import { isNotBlank, isPlainObject } from '@/utils';
 import {
     getWireGuardAddressWithCIDR,
     isPresent,
     produceProxyListOutput,
 } from './utils';
 import { normalizeVmessSecurity } from '../vmess-security';
+import { normalizeSnellV6Mode } from '../snell';
+import { normalizeXhttpIntegerValue } from '../xhttp-utils';
 
-const EGERN_SSR_METHODS = new Set([
-    'none', 'dummy', 'rc4-md5', 'aes-128-cfb', 'aes-192-cfb', 'aes-256-cfb',
-    'aes-128-ctr', 'aes-192-ctr', 'aes-256-ctr', 'chacha20', 'chacha20-ietf', 'xchacha20'
-]);
-const EGERN_SSR_PROTOCOLS = new Set([
-    'origin', 'auth_sha1_v4', 'auth_aes128_md5', 'auth_aes128_sha1', 'auth_chain_a', 'auth_chain_b'
-]);
-const EGERN_SSR_OBFS = new Set([
-    'plain', 'http_simple', 'http_post', 'random_head', 'tls1.2_ticket_auth', 'tls1.2_ticket_fastauth'
-]);
+const ipVersions = {
+    dual: 'dual_stack',
+    ipv4: 'v4_only',
+    ipv6: 'v6_only',
+    'v4-only': 'v4_only',
+    'v6-only': 'v6_only',
+    'ipv4-prefer': 'v4_prefer',
+    'ipv6-prefer': 'v6_prefer',
+    'prefer-v4': 'v4_prefer',
+    'prefer-v6': 'v6_prefer',
+};
 
-function normalizeEgernSSRMethod(cipher) {
-    if (!cipher) return null;
-    const c = String(cipher).trim().toLowerCase();
-    const method = c === 'plain' ? 'none' : c;
-    return EGERN_SSR_METHODS.has(method) ? method : null;
-}
-
-function isEgernSSR(proxy) {
-    if (!normalizeEgernSSRMethod(proxy.cipher)) return false;
-    const proto = String(proxy.protocol || 'origin').trim().toLowerCase();
-    if (proto && !EGERN_SSR_PROTOCOLS.has(proto)) return false;
-    const obfs = String(proxy.obfs || 'plain').trim().toLowerCase();
-    if (obfs && !EGERN_SSR_OBFS.has(obfs)) return false;
-    return true;
-}
+const EGERN_V2RAY_NETWORKS = [
+    'h2',
+    'http',
+    'ws',
+    'tcp',
+    'grpc',
+    'xhttp',
+    'httpupgrade',
+];
+const EGERN_TROJAN_NETWORKS = ['http', 'ws', 'tcp', 'httpupgrade'];
+const EGERN_VLESS_FLOWS = [
+    'xtls-rprx-vision',
+    // Xray 客户端的写法，Egern 按 xtls-rprx-vision 处理
+    'xtls-rprx-vision-udp443',
+    '',
+];
 
 export default function Egern_Producer() {
     const type = 'ALL';
@@ -56,7 +61,6 @@ export default function Egern_Producer() {
                         'ssh',
                         'snell',
                     ].includes(proxy.type) ||
-                    (proxy.type === 'ssr' && !isEgernSSR(proxy)) ||
                     (proxy.type === 'ss' &&
                         ((proxy.plugin === 'obfs' &&
                             !['http', 'tls'].includes(
@@ -92,25 +96,16 @@ export default function Egern_Producer() {
                                 '2022-blake3-aes-128-gcm',
                                 '2022-blake3-aes-256-gcm',
                             ].includes(proxy.cipher))) ||
-                    (proxy.type === 'vmess' &&
-                        ((!['h2', 'http', 'ws', 'tcp', 'grpc'].includes(
-                            proxy.network,
-                        ) &&
-                            proxy.network) ||
+                    (['vmess', 'vless'].includes(proxy.type) &&
+                        ((proxy.network &&
+                            !EGERN_V2RAY_NETWORKS.includes(proxy.network)) ||
                             !isEgernGrpcGun(proxy))) ||
                     (proxy.type === 'trojan' &&
-                        !['http', 'ws', 'tcp'].includes(proxy.network) &&
-                        proxy.network) ||
+                        proxy.network &&
+                        !EGERN_TROJAN_NETWORKS.includes(proxy.network)) ||
                     (proxy.type === 'vless' &&
-                        ((!['h2', 'http', 'ws', 'tcp', 'grpc'].includes(
-                            proxy.network,
-                        ) &&
-                            proxy.network) ||
-                            !isEgernGrpcGun(proxy) ||
-                            (typeof proxy.flow !== 'undefined' &&
-                                !['xtls-rprx-vision', ''].includes(
-                                    proxy.flow,
-                                )))) ||
+                        typeof proxy.flow !== 'undefined' &&
+                        !EGERN_VLESS_FLOWS.includes(proxy.flow)) ||
                     (proxy.type === 'tuic' &&
                         proxy.token &&
                         proxy.token.length !== 0)
@@ -121,20 +116,24 @@ export default function Egern_Producer() {
                     normalizeSnellVersion(proxy.version) === null
                 ) {
                     return false;
+                } else if (proxy.type === 'ssr' && !isEgernSsr(proxy)) {
+                    return false;
                 } else if (
-                    // anytls has no transport-layer switching; a non-tcp
-                    // network field is invalid data from the source — the node
-                    // is kept and the bad field is stripped in the map step.
-                    ['ws'].includes(proxy.network) &&
-                    proxy['ws-opts']?.['v2ray-http-upgrade']
+                    ['anytls'].includes(proxy.type) &&
+                    proxy.network &&
+                    !['tcp'].includes(proxy.network)
                 ) {
+                    return false;
+                } else if (
+                    isEgernHttpUpgrade(proxy) &&
+                    !['vmess', 'vless', 'trojan'].includes(proxy.type)
+                ) {
+                    // HTTPUpgrade 只有 VMess、VLESS 和 Trojan 实现了
                     return false;
                 }
                 return true;
             })
             .map((proxy) => {
-                const sourceProxy = proxy;
-
                 try {
                     const original = { ...proxy };
                     let flow;
@@ -238,19 +237,17 @@ export default function Egern_Producer() {
                         proxy = {
                             type: 'shadowsocksr',
                             name: proxy.name,
-                            method: normalizeEgernSSRMethod(proxy.cipher) || 'none',
+                            method: normalizeSsrMethod(proxy.cipher),
                             server: proxy.server,
                             port: proxy.port,
-                            password: proxy.password || '',
-                            protocol: (proxy.protocol || 'origin').toLowerCase(),
-                            obfs: (proxy.obfs || 'plain').toLowerCase(),
+                            password: proxy.password,
+                            protocol: normalizeSsrPlugin(proxy.protocol),
+                            protocol_param: proxy['protocol-param'],
+                            obfs: normalizeSsrPlugin(proxy.obfs),
+                            obfs_param: proxy['obfs-param'],
                             tfo: getTfo(proxy),
                             udp_relay: getUdpRelay(proxy),
                         };
-                        const protoParam = original['protocol-param'] || original.protocol_param || original.protocolparam;
-                        if (protoParam) proxy.protocol_param = protoParam;
-                        const obfsParam = original['obfs-param'] || original.obfs_param || original.obfsparam;
-                        if (obfsParam) proxy.obfs_param = obfsParam;
                     } else if (proxy.type === 'hysteria2') {
                         proxy = {
                             type: 'hysteria2',
@@ -258,14 +255,7 @@ export default function Egern_Producer() {
                             server: proxy.server,
                             port: proxy.port,
                             auth: proxy.password,
-                            ...(isPresent(proxy, 'up')
-                                ? {
-                                      bandwidth: parseInt(
-                                          `${proxy.up}`.match(/\d+/)?.[0] || 0,
-                                          10,
-                                      ),
-                                  }
-                                : {}),
+                            ...getEgernBandwidths(proxy),
                             tfo: getTfo(proxy),
                             udp_relay: getUdpRelay(proxy),
                             sni: proxy.sni,
@@ -297,7 +287,9 @@ export default function Egern_Producer() {
                             port_hopping_interval: proxy['hop-interval'],
                         };
                     } else if (proxy.type === 'trojan') {
-                        if (proxy.network === 'ws') {
+                        if (isEgernHttpUpgrade(proxy)) {
+                            proxy.http_upgrade = getEgernHttpUpgrade(proxy);
+                        } else if (proxy.network === 'ws') {
                             proxy.websocket = {
                                 path: proxy['ws-opts']?.path,
                                 host: proxy['ws-opts']?.headers?.Host,
@@ -315,11 +307,9 @@ export default function Egern_Producer() {
                             skip_tls_verify: proxy['skip-cert-verify'],
                             reality: getReality(proxy),
                             websocket: proxy.websocket,
+                            http_upgrade: proxy.http_upgrade,
                         };
                     } else if (proxy.type === 'anytls') {
-                        // anytls has no transport-layer switching; strip any
-                        // network value that leaked in from the source document
-                        // (e.g. a Clash YAML with a stray `network:` field).
                         proxy = {
                             type: 'anytls',
                             name: proxy.name,
@@ -333,9 +323,12 @@ export default function Egern_Producer() {
                             reality: getReality(proxy),
                         };
                     } else if (proxy.type === 'vmess') {
-                        // Egern：传输层，支持 ws/wss/http1/http2/tls，不配置则为 tcp
+                        // Egern：传输层，支持 ws/wss/http_upgrade(_tls)/http1/http2/grpc/xhttp/tls，不配置则为 tcp
                         const security = normalizeVmessSecurity(proxy.cipher);
-                        if (proxy.network === 'ws') {
+                        if (isEgernHttpUpgrade(proxy)) {
+                            proxy.transport =
+                                getEgernHttpUpgradeTransport(proxy);
+                        } else if (proxy.network === 'ws') {
                             proxy.transport = {
                                 [proxy.tls ? 'wss' : 'ws']: {
                                     path: proxy['ws-opts']?.path,
@@ -382,6 +375,11 @@ export default function Egern_Producer() {
                             };
                         } else if (proxy.network === 'grpc') {
                             proxy.transport = getGrpcTransport(proxy);
+                        } else if (proxy.network === 'xhttp') {
+                            proxy.transport = getEgernXhttpTransport(
+                                proxy,
+                                original,
+                            );
                         } else if (
                             (proxy.network === 'tcp' || !proxy.network) &&
                             proxy.tls
@@ -417,11 +415,13 @@ export default function Egern_Producer() {
                             transport: proxy.transport,
                         };
                     } else if (proxy.type === 'vless') {
-                        if (proxy.encryption && proxy.encryption !== 'none')
-                            throw new Error(
-                                `VLESS encryption is not supported`,
-                            );
-                        if (proxy.network === 'ws') {
+                        const encryption = getEgernVlessEncryption(
+                            proxy.encryption,
+                        );
+                        if (isEgernHttpUpgrade(proxy)) {
+                            proxy.transport =
+                                getEgernHttpUpgradeTransport(proxy);
+                        } else if (proxy.network === 'ws') {
                             proxy.transport = {
                                 [proxy.tls ? 'wss' : 'ws']: {
                                     path: proxy['ws-opts']?.path,
@@ -468,6 +468,11 @@ export default function Egern_Producer() {
                             };
                         } else if (proxy.network === 'grpc') {
                             proxy.transport = getGrpcTransport(proxy);
+                        } else if (proxy.network === 'xhttp') {
+                            proxy.transport = getEgernXhttpTransport(
+                                proxy,
+                                original,
+                            );
                         } else if (proxy.network === 'tcp' || !proxy.network) {
                             proxy.transport = {
                                 [proxy.tls ? 'tls' : 'tcp']: {
@@ -479,8 +484,10 @@ export default function Egern_Producer() {
                                 },
                             };
                             flow = proxy.flow;
-                            if (flow === '') flow = undefined;
                         }
+                        // 有 VLESS Encryption 时 Vision 走在加密层之上，不限传输层
+                        if (encryption) flow = proxy.flow;
+                        if (flow === '') flow = undefined;
                         proxy = {
                             type: 'vless',
                             name: proxy.name,
@@ -492,6 +499,7 @@ export default function Egern_Producer() {
                             udp_relay: getUdpRelay(proxy),
                             transport: proxy.transport,
                             flow,
+                            ...(encryption ? { encryption } : {}),
                         };
                     } else if (proxy.type === 'wireguard') {
                         if (
@@ -563,6 +571,20 @@ export default function Egern_Producer() {
                         const snellVersion = normalizeSnellVersion(
                             proxy.version,
                         );
+                        const obfs = proxy['obfs-opts']?.mode || proxy.obfs;
+                        // 与 Surge 一致：v6 不支持混淆，v4/v5 不支持 TLS 混淆
+                        if (snellVersion === 6 && obfs) {
+                            throw new Error(
+                                `Snell version 6 does not support obfs`,
+                            );
+                        }
+                        if ([4, 5].includes(snellVersion) && obfs === 'tls') {
+                            throw new Error(
+                                `Snell version ${snellVersion} does not support TLS obfs`,
+                            );
+                        }
+                        const supportsUdp =
+                            snellVersion == null || snellVersion >= 3;
                         proxy = {
                             type: 'snell',
                             name: proxy.name,
@@ -570,18 +592,23 @@ export default function Egern_Producer() {
                             port: proxy.port,
                             psk: proxy.psk,
                             version: snellVersion,
-                            ...(snellVersion == null || snellVersion >= 3
+                            ...(supportsUdp
                                 ? {
                                       udp_relay: getUdpRelay(proxy),
                                   }
                                 : {}),
                             reuse: proxy.reuse,
-                            obfs: proxy['obfs-opts']?.mode || proxy.obfs,
+                            obfs,
                             obfs_host:
                                 proxy['obfs-opts']?.host ||
                                 proxy['obfs-host'] ||
                                 proxy.obfs_host,
                             tfo: getTfo(proxy),
+                            ...getEgernSnellOptions(
+                                original,
+                                snellVersion,
+                                supportsUdp,
+                            ),
                         };
                     }
                     if (
@@ -590,13 +617,13 @@ export default function Egern_Producer() {
                             'https',
                             'socks5',
                             'ss',
+                            'ssr',
                             'trojan',
                             'vless',
                             'vmess',
                             'anytls',
                             'ssh',
                             'snell',
-                            'ssr',
                         ].includes(original.type)
                     ) {
                         if (
@@ -607,20 +634,11 @@ export default function Egern_Producer() {
                                 throw new Error(
                                     `shadow-tls version ${original['plugin-opts'].version} is not supported`,
                                 );
-                            if (original['plugin-opts']['skip-cert-verify'])
-                                throw new Error(
-                                    `Egern shadow_tls does not support skip-cert-verify`,
-                                );
-                            if (original['client-fingerprint'])
-                                throw new Error(
-                                    `Egern shadow_tls does not support client-fingerprint`,
-                                );
                             proxy.shadow_tls = {
                                 password: original['plugin-opts'].password,
                                 sni: original['plugin-opts'].host,
                             };
                         }
-
                     }
                     const fingerprintSha256 = getFingerprintSha256(original);
                     if (fingerprintSha256) {
@@ -636,6 +654,7 @@ export default function Egern_Producer() {
                         [
                             'socks5',
                             'ss',
+                            'ssr',
                             'trojan',
                             'vless',
                             'vmess',
@@ -645,7 +664,6 @@ export default function Egern_Producer() {
                             'anytls',
                             'ssh',
                             'snell',
-                            'ssr',
                         ].includes(original.type)
                     ) {
                         if (
@@ -663,12 +681,18 @@ export default function Egern_Producer() {
                         }
                     }
                     if (
-                        ['ss'].includes(original.type) &&
+                        ['ss', 'ssr'].includes(original.type) &&
                         proxy.shadow_tls &&
                         original['udp-port'] > 0 &&
                         original['udp-port'] <= 65535
                     ) {
                         proxy['udp_port'] = original['udp-port'];
+                    }
+
+                    if (original['ip-version']) {
+                        proxy.ip_version =
+                            ipVersions[original['ip-version']] ||
+                            original['ip-version'];
                     }
 
                     delete proxy.subName;
@@ -680,7 +704,13 @@ export default function Egern_Producer() {
                     if (proxy.transport) {
                         for (const key in proxy.transport) {
                             if (
-                                key !== 'grpc' &&
+                                // 这些传输层没有参数也成立，不能删成 tcp
+                                ![
+                                    'grpc',
+                                    'xhttp',
+                                    'http_upgrade',
+                                    'http_upgrade_tls',
+                                ].includes(key) &&
                                 (Object.keys(proxy.transport[key]).length ===
                                     0 ||
                                     Object.values(proxy.transport[key]).every(
@@ -744,6 +774,13 @@ function getNonEmptyValue(value) {
     return value;
 }
 
+// 去掉值为 undefined / null 的键
+function compact(object) {
+    return Object.fromEntries(
+        Object.entries(object).filter(([, value]) => value != null),
+    );
+}
+
 function getReality(proxy) {
     const realityOpts = proxy?.['reality-opts'];
     if (!realityOpts) return undefined;
@@ -755,6 +792,17 @@ function getReality(proxy) {
     if (shortId != null) reality.short_id = shortId;
 
     return Object.keys(reality).length > 0 ? reality : undefined;
+}
+
+// XHTTP 的 reality 必须有 public_key：缺了整份订阅都读不进去，当成普通 TLS 输出又会
+// 被 REALITY 服务端转给伪装站点，密码、UUID 随之发给第三方。与 Egern 自己导入时一样
+// 丢弃该节点（mihomo 下行用空 public-key 取消继承，见 getEgernXhttpDownloadSettings）
+function getEgernXhttpReality(proxy) {
+    const realityOpts = proxy?.['reality-opts'];
+    if (realityOpts && getNonEmptyValue(realityOpts['public-key']) == null) {
+        throw new Error('REALITY requires a non-blank public-key');
+    }
+    return getReality(proxy);
 }
 
 function getGrpcTransport(proxy) {
@@ -781,9 +829,503 @@ function normalizeSnellVersion(version) {
     if (version == null) return undefined;
 
     const normalized = `${version}`.trim();
-    if (!/^[1-5]$/.test(normalized)) return null;
+    return /^[1-6]$/.test(normalized) ? Number(normalized) : null;
+}
 
-    return parseInt(normalized, 10);
+function getEgernSnellOptions(proxy, snellVersion, supportsUdp) {
+    const mode =
+        snellVersion === 6 ? normalizeSnellV6Mode(proxy.mode) : undefined;
+    // udp_port 缺省或为 0 时 UDP 走主端口；不在 1–65535 的不写，Egern 读到越界的端口
+    // 整份订阅都会加载失败
+    const udpPort = supportsUdp ? getPort(proxy['udp-port']) : undefined;
+    const obfsUri =
+        proxy['obfs-opts']?.path || proxy['obfs-uri'] || proxy.obfs_uri;
+    return {
+        ...(mode ? { mode } : {}),
+        ...((snellVersion == null || snellVersion === 1) &&
+        [true, 'true'].includes(proxy.aes)
+            ? { aes: true }
+            : {}),
+        ...(udpPort != null ? { udp_port: udpPort } : {}),
+        ...(obfsUri ? { obfs_uri: obfsUri } : {}),
+    };
+}
+
+function getPort(value) {
+    const port = normalizeXhttpIntegerValue(value, { allowNegative: false });
+    return port != null && port >= 1 && port <= 65535 ? port : undefined;
+}
+
+const BANDWIDTH_BIT_UNITS = {
+    '': 1e6,
+    b: 1,
+    bps: 1,
+    k: 1e3,
+    kb: 1e3,
+    kbps: 1e3,
+    m: 1e6,
+    mb: 1e6,
+    mbps: 1e6,
+    g: 1e9,
+    gb: 1e9,
+    gbps: 1e9,
+    t: 1e12,
+    tb: 1e12,
+    tbps: 1e12,
+};
+
+const BANDWIDTH_BYTE_PREFIXES = { '': 1, k: 1e3, m: 1e6, g: 1e9, t: 1e12 };
+
+// Hysteria 2 带宽的 bit/s：数字按 Mbps；字符串按 Hysteria 的单位表读
+// （1g、512 kbps、100 Mbps），没有单位按 Mbps，大写 B 加 ps 是字节（512 KBps，mihomo 的读法）
+function parseBandwidthBps(value) {
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value) && value >= 0
+            ? value * 1e6
+            : undefined;
+    }
+    const match = /^(\d+)\s*([a-z]*)$/i.exec(`${value}`.trim());
+    if (!match) return undefined;
+
+    const [, digits, unit] = match;
+    let scale;
+    if (unit.endsWith('Bps')) {
+        const prefix = unit.slice(0, -3).toLowerCase();
+        if (Object.hasOwn(BANDWIDTH_BYTE_PREFIXES, prefix)) {
+            scale = BANDWIDTH_BYTE_PREFIXES[prefix] * 8;
+        }
+    } else if (Object.hasOwn(BANDWIDTH_BIT_UNITS, unit.toLowerCase())) {
+        scale = BANDWIDTH_BIT_UNITS[unit.toLowerCase()];
+    }
+    if (scale == null) return undefined;
+
+    const bps = parseInt(digits, 10) * scale;
+    return Number.isSafeInteger(bps) ? bps : undefined;
+}
+
+// Egern 的 bandwidth_up / bandwidth_down：整 Mbps 写成数字，其余写成带单位的字符串。
+// 0 与读不懂的写法视为未配置
+function getEgernBandwidth(proxy, key) {
+    const value = proxy[key];
+    if (value == null || `${value}`.trim() === '') return undefined;
+
+    const bps = parseBandwidthBps(value);
+    if (bps == null) {
+        $.warn(
+            `Egern Hysteria2 proxy ${proxy.name}: ${key} ${value} is not a valid bandwidth; ignored`,
+        );
+        return undefined;
+    }
+    if (bps === 0) return undefined;
+    if (bps % 1e6 === 0) return bps / 1e6;
+    return bps % 1e3 === 0 ? `${bps / 1e3} kbps` : `${bps} bps`;
+}
+
+// 只配上行时下行写 0：Egern 缺省把下行当作与上行相同，
+// 0 才是 mihomo / 官方客户端“只配上行”的意思（不告诉服务端）
+function getEgernBandwidths(proxy) {
+    const up = getEgernBandwidth(proxy, 'up');
+    const down = getEgernBandwidth(proxy, 'down');
+    return {
+        ...(up != null ? { bandwidth_up: up } : {}),
+        ...(down != null
+            ? { bandwidth_down: down }
+            : up != null
+            ? { bandwidth_down: 0 }
+            : {}),
+    };
+}
+
+function getEgernHeaders(headers) {
+    if (!isPlainObject(headers)) return undefined;
+
+    const result = {};
+    for (const [key, value] of Object.entries(headers)) {
+        const headerValue = getFirstValue(value);
+        if (
+            !isNotBlank(key) ||
+            headerValue == null ||
+            typeof headerValue === 'object'
+        ) {
+            continue;
+        }
+        result[key] = `${headerValue}`;
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+}
+
+// HTTPUpgrade：mihomo 的 network: ws 加 ws-opts.v2ray-http-upgrade（分享链接的
+// type=httpupgrade 解析后也是这样），或 3x-ui 的 network: httpupgrade 加 http-upgrade-opts
+function isEgernHttpUpgrade(proxy) {
+    return (
+        proxy.network === 'httpupgrade' ||
+        (proxy.network === 'ws' &&
+            Boolean(proxy['ws-opts']?.['v2ray-http-upgrade']))
+    );
+}
+
+// 不写 fast_open：mihomo 的 v2ray-http-upgrade-fast-open 与 Xray 路径里的 ed 是面板统一写的，
+// 并不知道 TLS 在哪里终止。TLS 终止于 Xray 之前的反代时，抢在 101 之前发出的数据会被 Xray 丢掉，
+// Egern 自己导入订阅时也不读这两项
+function getEgernHttpUpgrade(proxy) {
+    // Xray 不支持 REALITY over HTTPUpgrade
+    if (proxy['reality-opts']) {
+        throw new Error('REALITY over HTTPUpgrade is not supported');
+    }
+    const opts =
+        (proxy.network === 'httpupgrade'
+            ? proxy['http-upgrade-opts']
+            : proxy['ws-opts']) ?? {};
+    return compact({
+        path: getNonEmptyValue(opts.path) ?? '/',
+        headers: getEgernHeaders(opts.headers),
+    });
+}
+
+function getEgernHttpUpgradeTransport(proxy) {
+    const upgrade = getEgernHttpUpgrade(proxy);
+    if (!proxy.tls) return { http_upgrade: upgrade };
+
+    return {
+        http_upgrade_tls: compact({
+            ...upgrade,
+            sni: proxy.sni,
+            skip_tls_verify: proxy['skip-cert-verify'],
+        }),
+    };
+}
+
+// Xray 的 VLESS Encryption：mlkem768x25519plus.<native|xorpub|random>.<0rtt|1rtt>.[padding.]<公钥>。
+// 未设置、空串或 none 即不加密
+function getEgernVlessEncryption(value) {
+    if (value == null) return undefined;
+
+    const encryption = `${value}`.trim();
+    if (!encryption || encryption.toLowerCase() === 'none') return undefined;
+
+    const [method, mode, rtt, ...settings] = encryption.split('.');
+    if (
+        method !== 'mlkem768x25519plus' ||
+        !['native', 'xorpub', 'random'].includes(mode) ||
+        !['0rtt', '1rtt'].includes(rtt) ||
+        !settings.some((part) => part && !/^-?\d+-\d+-\d+$/.test(part))
+    ) {
+        throw new Error('Unsupported VLESS encryption format');
+    }
+    return encryption;
+}
+
+const EGERN_XHTTP_MODES = ['auto', 'packet-up', 'stream-up', 'stream-one'];
+
+// xhttp-opts（mihomo 的字段名）→ Egern xhttp.extra，以及 Egern 要求的取值类型
+const EGERN_XHTTP_EXTRA_FIELDS = {
+    'x-padding-bytes': ['x_padding_bytes', 'range'],
+    'x-padding-obfs-mode': ['x_padding_obfs_mode', 'boolean'],
+    'x-padding-key': ['x_padding_key', 'string'],
+    'x-padding-header': ['x_padding_header', 'string'],
+    'x-padding-placement': ['x_padding_placement', 'string'],
+    'x-padding-method': ['x_padding_method', 'string'],
+    'no-grpc-header': ['no_grpc_header', 'boolean'],
+    'uplink-http-method': ['uplink_http_method', 'string'],
+    'session-placement': ['session_placement', 'string'],
+    'session-key': ['session_key', 'string'],
+    'session-table': ['session_table', 'string'],
+    'session-length': ['session_length', 'range'],
+    'seq-placement': ['seq_placement', 'string'],
+    'seq-key': ['seq_key', 'string'],
+    'uplink-data-placement': ['uplink_data_placement', 'string'],
+    'uplink-data-key': ['uplink_data_key', 'string'],
+    'uplink-chunk-size': ['uplink_chunk_size', 'range'],
+    'sc-max-each-post-bytes': ['sc_max_each_post_bytes', 'range'],
+    'sc-min-posts-interval-ms': ['sc_min_posts_interval_ms', 'range'],
+};
+
+// reuse-settings（mihomo 的 XMUX）→ Egern xhttp.extra.xmux
+const EGERN_XHTTP_XMUX_FIELDS = {
+    'max-concurrency': ['max_concurrency', 'range'],
+    'max-connections': ['max_connections', 'range'],
+    'c-max-reuse-times': ['c_max_reuse_times', 'range'],
+    'h-max-request-times': ['h_max_request_times', 'range'],
+    'h-max-reusable-secs': ['h_max_reusable_secs', 'range'],
+    'h-keep-alive-period': ['h_keep_alive_period', 'integer'],
+};
+
+// 类型不对的值不输出：Egern 读不了的值会让整份订阅解析失败
+function getEgernXhttpValue(value, kind) {
+    if (value == null) return undefined;
+
+    switch (kind) {
+        case 'range':
+            // Xray 的区间：整数或 "100-1000" 这样的字符串
+            if (typeof value === 'number') {
+                return Number.isSafeInteger(value) ? value : undefined;
+            }
+            return typeof value === 'string' ? value : undefined;
+        case 'integer':
+            return normalizeXhttpIntegerValue(value);
+        case 'boolean':
+            if (typeof value === 'boolean') return value;
+            return value === 'true' || value === 'false'
+                ? value === 'true'
+                : undefined;
+        default:
+            if (typeof value === 'string') return value;
+            return typeof value === 'number' && Number.isFinite(value)
+                ? `${value}`
+                : undefined;
+    }
+}
+
+function getEgernXhttpFields(source, fields) {
+    const result = {};
+    if (!isPlainObject(source)) return result;
+
+    for (const [key, [name, kind]] of Object.entries(fields)) {
+        const value = getEgernXhttpValue(source[key], kind);
+        if (value !== undefined) result[name] = value;
+    }
+    return result;
+}
+
+function getEgernXhttpExtra(source, reuseSettings, downloadSettings) {
+    const extra = getEgernXhttpFields(source, EGERN_XHTTP_EXTRA_FIELDS);
+    const xmux = getEgernXhttpFields(reuseSettings, EGERN_XHTTP_XMUX_FIELDS);
+    if (Object.keys(xmux).length > 0) extra.xmux = xmux;
+    if (downloadSettings) extra.download_settings = downloadSettings;
+    return Object.keys(extra).length > 0 ? extra : undefined;
+}
+
+// 与 Xray 的 decideHTTPVersion 一致：只写了一个 http/1.1、h2，或 TLS 下的 h3 时才指定，
+// 其余交给 Egern 的缺省（REALITY 与 TLS 下 HTTP/2，明文 HTTP/1.1）。mihomo 写法（Clash
+// 订阅，mihomo 为 true）明文下只有恰为 http/1.1 或 h3 时才不走 HTTP/2，其余即 h2c，
+// 与 mihomo 和 Egern 自己导入 Clash 时相同
+function getEgernXhttpAlpn(alpn, tls, reality, mihomo = false) {
+    const list = (Array.isArray(alpn) ? alpn : [])
+        .map((item) => `${item}`.trim().toLowerCase())
+        .filter((item) => item.length > 0);
+    if (
+        mihomo &&
+        !tls &&
+        !(list.length === 1 && ['http/1.1', 'h3'].includes(list[0]))
+    ) {
+        return 'h2';
+    }
+    if (list.length !== 1) return undefined;
+
+    const [only] = list;
+    if (only === 'h3') return tls && !reality ? 'h3' : undefined;
+    return ['h2', 'http/1.1'].includes(only) ? only : undefined;
+}
+
+function getEgernXhttpHttpVersion(tls, reality, alpn) {
+    if (reality) return 'h2';
+    if (tls) return ['http/1.1', 'h3'].includes(alpn) ? alpn : 'h2';
+    return alpn === 'h2' ? 'h2' : 'http/1.1';
+}
+
+// 节点上写明的 sni：解析时自动补出的（见 lastParse 记下的 _auto_sni）不算
+function getExplicitSni(proxy) {
+    return proxy.sni === proxy._auto_sni ? undefined : proxy.sni;
+}
+
+// 上下行分离（mihomo 的 download-settings、Xray 的 downloadSettings）。Egern 的下行线路
+// 不从上行继承，这里按来源补全：mihomo 写法（Clash 订阅）未设置的项沿用节点本身，
+// Xray 写法（分享链接等）各项自成一体。proxy 是补 sni 之前的节点
+function getEgernXhttpDownloadSettings(proxy, opts) {
+    const download = opts['download-settings'];
+    if (!isPlainObject(download)) return undefined;
+
+    if (
+        download.plugin === 'shadow-tls' ||
+        isPlainObject(download['shadow-tls-opts'])
+    ) {
+        throw new Error(
+            'XHTTP download-settings with ShadowTLS is not supported',
+        );
+    }
+    const inherit = proxy._mihomo_xhttp_download === true;
+    const pick = (key, nodeValue) =>
+        download[key] ?? (inherit ? nodeValue : undefined);
+    const address =
+        getNonEmptyValue(download.server) ??
+        (inherit ? proxy.server : undefined);
+    // 下行没有地址（如 Xboard XHTTP 预设里留空的模板）：下行沿用上行线路
+    if (address == null) return undefined;
+
+    const port =
+        getPort(download.port) ?? (inherit ? getPort(proxy.port) : undefined);
+    if (port == null) {
+        throw new Error('XHTTP download-settings require a port');
+    }
+    // mihomo 的下行写 public-key: '' 即不用 REALITY（取消继承节点本身的），与 Sub-Store
+    // 导出前对 VLESS 的检查相同只认这一种写法；Xray 写法 security 为 reality 却没有公钥的丢弃
+    const downloadReality = download['reality-opts'];
+    const reality =
+        downloadReality != null
+            ? inherit &&
+              isPlainObject(downloadReality) &&
+              downloadReality['public-key'] === ''
+                ? undefined
+                : getEgernXhttpReality(download)
+            : inherit
+            ? getEgernXhttpReality(proxy)
+            : undefined;
+    const tls = Boolean(pick('tls', proxy.tls)) || reality != null;
+    // 证书指纹：mihomo 的下行没写 fingerprint 时沿用节点本身的
+    const fingerprint = getFingerprintSha256({
+        'tls-fingerprint':
+            download['tls-fingerprint'] ??
+            download.fingerprint ??
+            (inherit ? proxy['tls-fingerprint'] : undefined),
+    });
+    return compact({
+        address,
+        port,
+        path: getNonEmptyValue(pick('path', opts.path)),
+        host: getNonEmptyValue(pick('host', opts.host)),
+        headers: getEgernHeaders(pick('headers', opts.headers)),
+        tls,
+        // mihomo 只继承节点上写明的 servername，两边都没写时用下行自己的地址
+        sni: tls
+            ? getNonEmptyValue(
+                  download.servername ??
+                      download.sni ??
+                      (inherit ? getExplicitSni(proxy) : undefined),
+              )
+            : undefined,
+        reality,
+        alpn: getEgernXhttpAlpn(
+            pick('alpn', proxy.alpn),
+            tls,
+            reality,
+            inherit,
+        ),
+        skip_tls_verify: tls
+            ? pick('skip-cert-verify', proxy['skip-cert-verify'])
+            : undefined,
+        fingerprint_sha256: tls && !reality ? fingerprint : undefined,
+        // mihomo 的下行只有自己的 reuse-settings，填充等其余各项沿用节点本身
+        extra: getEgernXhttpExtra(
+            inherit ? opts : download,
+            pick('reuse-settings', opts['reuse-settings']),
+        ),
+    });
+}
+
+// XHTTP（Xray xhttp / splithttp）。proxy 是补过 sni 的节点，original 是补 sni 之前的
+function getEgernXhttpTransport(proxy, original) {
+    const opts = isPlainObject(proxy['xhttp-opts']) ? proxy['xhttp-opts'] : {};
+    const mode = getNonEmptyValue(opts.mode);
+    if (mode != null && !EGERN_XHTTP_MODES.includes(mode)) {
+        throw new Error(`XHTTP mode ${mode} is not supported`);
+    }
+    const reality = getEgernXhttpReality(proxy);
+    const tls = Boolean(proxy.tls) || reality != null;
+    let alpn = getEgernXhttpAlpn(
+        proxy.alpn,
+        tls,
+        reality,
+        original._mihomo_xhttp === true,
+    );
+    // Egern 走 HTTP/1.1 时只支持 packet-up。Xray 写法明文缺省 HTTP/1.1，没指定 HTTP 版本时
+    // 改走 h2c（Xray 服务端明文下两种都接受）；写明了 http/1.1 的丢弃
+    if (
+        ['stream-up', 'stream-one'].includes(mode) &&
+        getEgernXhttpHttpVersion(tls, reality, alpn) === 'http/1.1'
+    ) {
+        if (alpn === 'http/1.1') {
+            throw new Error(
+                `XHTTP mode ${mode} is not supported over HTTP/1.1`,
+            );
+        }
+        alpn = 'h2';
+    }
+    // Xray 的 scMinPostsIntervalMs 可以从 0 或负数起（-1 即不限速），Sub-Store 的解析器只收
+    // 正数，把它留在 _extra_unsupported 里
+    const parkedInterval = original._extra_unsupported?.scMinPostsIntervalMs;
+    const extraOpts =
+        opts['sc-min-posts-interval-ms'] == null && parkedInterval != null
+            ? { ...opts, 'sc-min-posts-interval-ms': parkedInterval }
+            : opts;
+    return {
+        xhttp: compact({
+            path: getNonEmptyValue(opts.path),
+            host: getNonEmptyValue(opts.host),
+            mode,
+            headers: getEgernHeaders(opts.headers),
+            // Egern 的 xhttp 缺省走 TLS，明文要写 tls: false
+            tls,
+            sni: tls ? proxy.sni : undefined,
+            reality,
+            alpn,
+            skip_tls_verify: tls ? proxy['skip-cert-verify'] : undefined,
+            extra: getEgernXhttpExtra(
+                extraOpts,
+                opts['reuse-settings'],
+                getEgernXhttpDownloadSettings(original, opts),
+            ),
+        }),
+    };
+}
+
+// Egern 的 shadowsocksr 只支持流加密，protocol / obfs 沿用 SSR 上游插件名。
+const EGERN_SSR_METHODS = [
+    'none',
+    'dummy',
+    'rc4-md5',
+    'aes-128-cfb',
+    'aes-192-cfb',
+    'aes-256-cfb',
+    'aes-128-ctr',
+    'aes-192-ctr',
+    'aes-256-ctr',
+    'chacha20',
+    'chacha20-ietf',
+    'xchacha20',
+];
+
+const EGERN_SSR_PROTOCOLS = [
+    'origin',
+    'auth_sha1_v4',
+    'auth_aes128_md5',
+    'auth_aes128_sha1',
+    'auth_chain_a',
+    'auth_chain_b',
+];
+
+const EGERN_SSR_OBFS = [
+    'plain',
+    'http_simple',
+    'http_post',
+    'random_head',
+    'tls1.2_ticket_auth',
+    'tls1.2_ticket_fastauth',
+];
+
+function normalizeSsrPlugin(value) {
+    if (value == null) return undefined;
+
+    const normalized = `${value}`.trim().toLowerCase();
+    return normalized.length > 0 ? normalized : undefined;
+}
+
+function normalizeSsrMethod(cipher) {
+    const method = normalizeSsrPlugin(cipher);
+    // Egern 的空加密写作 none / dummy
+    return method === 'plain' ? 'none' : method;
+}
+
+function isEgernSsr(proxy) {
+    if (!EGERN_SSR_METHODS.includes(normalizeSsrMethod(proxy.cipher))) {
+        return false;
+    }
+    // protocol / obfs 留空时由 Egern 补 origin / plain
+    const protocol = normalizeSsrPlugin(proxy.protocol);
+    if (protocol != null && !EGERN_SSR_PROTOCOLS.includes(protocol)) {
+        return false;
+    }
+    const obfs = normalizeSsrPlugin(proxy.obfs);
+    return obfs == null || EGERN_SSR_OBFS.includes(obfs);
 }
 
 function getFirstHeaderValue(headers, ...keys) {
@@ -849,9 +1391,13 @@ function supportsRootFingerprintSha256(original, proxy) {
 function addTransportFingerprintSha256(transport, fingerprintSha256) {
     if (!transport) return;
 
-    for (const key of ['grpc', 'http2', 'tls', 'wss']) {
+    for (const key of ['grpc', 'http2', 'tls', 'wss', 'http_upgrade_tls']) {
         if (transport[key]) {
             transport[key].fingerprint_sha256 = fingerprintSha256;
         }
+    }
+    // XHTTP 只在 TLS（含 HTTP/3）下校验证书指纹，REALITY 与明文不用
+    if (transport.xhttp?.tls && !transport.xhttp.reality) {
+        transport.xhttp.fingerprint_sha256 = fingerprintSha256;
     }
 }

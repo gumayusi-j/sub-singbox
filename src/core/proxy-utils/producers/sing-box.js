@@ -1,7 +1,11 @@
 import ClashMeta_Producer from './clashmeta';
 import $ from '@/core/app';
 import { isPlainObject } from '@/utils';
-import { getWireGuardAddressWithCIDR, normalizePluginMuxValue } from './utils';
+import {
+    getUdpOverTcpOptions,
+    getWireGuardAddressWithCIDR,
+    normalizePluginMuxValue,
+} from './utils';
 import {
     extractPathQueryParam,
     getSafeIntegerPathQueryParam,
@@ -68,6 +72,16 @@ const networkParser = (proxy, parsedProxy) => {
     if (proxy.udp === false) {
         parsedProxy.network = 'tcp';
     }
+};
+const udpOverTcpParser = (proxy, parsedProxy) => {
+    const { udp, uot, version } = getUdpOverTcpOptions(proxy);
+    // Enabling UoT also enables UDP routing on a sing-box Naive outbound.
+    if (!uot || (proxy.type === 'naive' && udp !== true)) return;
+    // Mihomo defaults to v1. A bare true in sing-box would select v2.
+    parsedProxy.udp_over_tcp = {
+        enabled: true,
+        version: version === 2 ? 2 : 1,
+    };
 };
 const tfoParser = (proxy, parsedProxy) => {
     parsedProxy.tcp_fast_open = false;
@@ -497,17 +511,7 @@ const socks5Parser = (proxy = {}) => {
         throw 'invalid port';
     if (proxy.username) parsedProxy.username = proxy.username;
     if (proxy.password) parsedProxy.password = proxy.password;
-    if (proxy.uot) parsedProxy.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        parsedProxy.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, parsedProxy);
     if (proxy['fast-open']) parsedProxy.udp_fragment = true;
     networkParser(proxy, parsedProxy);
     tfoParser(proxy, parsedProxy);
@@ -527,17 +531,7 @@ const shadowTLSParser = (proxy = {}, opts = {}) => {
         password: proxy.password,
         detour: detourTag,
     };
-    if (proxy.uot) ssPart.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        ssPart.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, ssPart);
     networkParser(proxy, ssPart);
     smuxParser(proxy.smux, ssPart);
     return {
@@ -623,17 +617,7 @@ const ssParser = (proxy = {}) => {
     };
     if (parsedProxy.server_port < 0 || parsedProxy.server_port > 65535)
         throw 'invalid port';
-    if (proxy.uot) parsedProxy.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        parsedProxy.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, parsedProxy);
     if (proxy['fast-open']) parsedProxy.udp_fragment = true;
     networkParser(proxy, parsedProxy);
     tfoParser(proxy, parsedProxy);
@@ -942,17 +926,7 @@ const naiveParser = (proxy = {}) => {
         throw 'invalid port';
     if (proxy.username) parsedProxy.username = proxy.username;
     if (proxy.password) parsedProxy.password = proxy.password;
-    if (proxy.uot) parsedProxy.udp_over_tcp = true;
-    if (proxy['udp-over-tcp']) {
-        parsedProxy.udp_over_tcp = {
-            enabled: true,
-            version:
-                !proxy['udp-over-tcp-version'] ||
-                proxy['udp-over-tcp-version'] === 1
-                    ? 1
-                    : 2,
-        };
-    }
+    udpOverTcpParser(proxy, parsedProxy);
     const insecure_concurrency = parseInt(
         `${proxy['insecure-concurrency']}`,
         10,
@@ -1363,7 +1337,7 @@ export default function singbox_Producer() {
                     },
                 ]),
         );
-        ClashMeta_Producer()
+        ClashMeta_Producer({ forSingBox: true })
             .produce(proxies, 'internal', { 'include-unsupported-proxy': true })
             .map((proxy) => {
                 const listStart = list.length;

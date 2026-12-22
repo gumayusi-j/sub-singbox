@@ -328,4 +328,149 @@ proxies:
             rocket["xhttp-opts"]["download-settings"]["reality-opts"]["support-x25519mlkem768"],
         ).to.equal(undefined);
     });
+
+    it("keeps Punycode server and SNI hosts in ASCII from share links", function () {
+        const unicodeUri = `vless://${TEST_UUID}@downloadcfpro.高速下载.com:443?sni=sni.高速下载.com#PunycodeTest`;
+        const [parsed] = ProxyUtils.parse(unicodeUri);
+        expect(parsed.server).to.equal("downloadcfpro.xn--ghq880n3na965a.com");
+        expect(parsed.sni).to.equal("sni.xn--ghq880n3na965a.com");
+
+        const asciiUri = `vless://${TEST_UUID}@downloadcfpro.xn--ghq880n3na965a.com:443#PunycodeAscii`;
+        const [parsedAscii] = ProxyUtils.parse(asciiUri);
+        expect(parsedAscii.server).to.equal("downloadcfpro.xn--ghq880n3na965a.com");
+    });
+
+    it("writes Surge client-fingerprint, filters QUIC ALPN, and exports WireGuard peer-passthrough-ports", function () {
+        const vlessChrome = {
+            name: "Surge-VLESS",
+            type: "vless",
+            server: "1.2.3.4",
+            port: 443,
+            uuid: TEST_UUID,
+            tls: true,
+            "client-fingerprint": "chrome",
+        };
+        const trojanSafari = {
+            name: "Surge-Trojan",
+            type: "trojan",
+            server: "1.2.3.4",
+            port: 443,
+            password: "pass",
+            "client-fingerprint": "safari",
+        };
+        const hy2 = {
+            name: "Surge-Hy2",
+            type: "hysteria2",
+            server: "1.2.3.4",
+            port: 443,
+            password: "pass",
+            alpn: ["h3", "h2", "http/1.1"],
+            "client-fingerprint": "chrome",
+        };
+        const wg = {
+            name: "Surge-WG",
+            type: "wireguard",
+            server: "1.2.3.4",
+            port: 51820,
+            "private-key": "priv",
+            "public-key": "pub",
+            ip: "10.0.0.2",
+            "peer-passthrough-ports": [80, 443],
+        };
+        const out = ProxyUtils.produce([vlessChrome, trojanSafari, hy2, wg], "surge", "external", {
+            "include-unsupported-proxy": true,
+        });
+        expect(out).to.include("Surge-VLESS=vless,1.2.3.4,443");
+        expect(out).to.include("client-fingerprint=chromium-155");
+        expect(out).to.include("client-fingerprint=apple-26");
+        const hy2Line = out.split("\n").find((l) => l.startsWith("Surge-Hy2="));
+        expect(hy2Line).to.not.include("alpn=");
+        expect(hy2Line).to.not.include("client-fingerprint=");
+        expect(out).to.include("peer-passthrough-ports = 80, 443");
+    });
+
+    it("supports Snell v6 in Surfboard and rejects invalid PSK/obfs", function () {
+        const snellV6 = {
+            name: "SB-Snell6",
+            type: "snell",
+            server: "1.2.3.4",
+            port: 443,
+            version: 6,
+            psk: "123456789012",
+            mode: "unshaped",
+        };
+        const out = ProxyUtils.produce([snellV6], "surfboard", "external");
+        expect(out).to.include("SB-Snell6=snell,1.2.3.4,443,version=6,psk=\"123456789012\",mode=unshaped");
+
+        const badPsk = { ...snellV6, name: "SB-BadPSK", psk: "short" };
+        expect(ProxyUtils.produce([badPsk], "surfboard", "external")).to.equal("");
+    });
+
+    it("supports Loon interface, allow-other-interface, and writes sni for TLS nodes", function () {
+        const line = `Loon-Trojan=trojan,1.2.3.4,443,"pass",sni=example.com,interface=en0,allow-other-interface=true`;
+        const [parsed] = ProxyUtils.parse(line);
+        expect(parsed["interface-name"]).to.equal("en0");
+        expect(parsed["allow-other-interface"]).to.equal(true);
+        expect(parsed.sni).to.equal("example.com");
+
+        const out = ProxyUtils.produce([parsed], "Loon", "external");
+        expect(out).to.include("sni=example.com");
+        expect(out).to.not.include("tls-name=");
+        expect(out).to.include("interface=en0");
+        expect(out).to.include("allow-other-interface=true");
+    });
+
+    it("exports Egern 2.22+ Snell v6 & VLESS encryption and preserves Stash ECN", function () {
+        const snell6 = {
+            name: "Egern-Snell6",
+            type: "snell",
+            server: "1.2.3.4",
+            port: 443,
+            version: 6,
+            psk: "123456789012",
+            mode: "unshaped",
+        };
+        const [egernNode] = ProxyUtils.produce([snell6], "egern", "internal");
+        expect(egernNode.snell.version).to.equal(6);
+        expect(egernNode.snell.mode).to.equal("unshaped");
+
+        const hy2 = {
+            name: "Stash-Hy2",
+            type: "hysteria2",
+            server: "1.2.3.4",
+            port: 443,
+            password: "pass",
+            ecn: "on",
+        };
+        const [stashNode] = ProxyUtils.produce([hy2], "stash", "internal");
+        expect(stashNode.ecn).to.equal(true);
+    });
+
+    it("parses NaiveProxy URI and exports to Mihomo, Stash, and sing-box with UoT", function () {
+        const uri = "naive+https://user:pass@naive.example.com:443?extra-headers=Host%3A%20cdn.example.com#NaiveNode";
+        const [parsed] = ProxyUtils.parse(uri);
+        expect(parsed.type).to.equal("naive");
+        expect(parsed.protocol).to.equal("https");
+        expect(parsed.username).to.equal("user");
+        expect(parsed.password).to.equal("pass");
+        expect(parsed["extra-headers"]).to.equal("Host: cdn.example.com");
+
+        const withUot = { ...parsed, udp: true, uot: true, "udp-over-tcp-version": 2 };
+        const [mihomo] = ProxyUtils.produce([withUot], "mihomo", "internal");
+        expect(mihomo.type).to.equal("naive");
+        expect(mihomo.protocol).to.equal("https");
+        expect(mihomo.udp).to.equal(true);
+        expect(mihomo["udp-over-tcp"]).to.equal(true);
+        expect(mihomo["udp-over-tcp-version"]).to.equal(2);
+
+        const [stash] = ProxyUtils.produce([withUot], "stash", "internal");
+        expect(stash.type).to.equal("naive");
+        expect(stash.quic).to.equal(false);
+        expect(stash["udp-over-tcp"]).to.equal(true);
+        expect(stash["extra-headers"]).to.deep.equal({ Host: "cdn.example.com" });
+
+        const [sb] = ProxyUtils.produce([withUot], "sing-box", "internal");
+        expect(sb.type).to.equal("naive");
+        expect(sb.udp_over_tcp).to.deep.equal({ enabled: true, version: 2 });
+    });
 });

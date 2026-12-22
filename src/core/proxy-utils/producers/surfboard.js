@@ -6,6 +6,7 @@ import {
     supportsVlessTransportSecurity,
 } from './utils';
 import { isNotBlank } from '@/utils';
+import { isValidSnellV6Psk, normalizeSnellV6Mode } from '../snell';
 import { SURGE_XHTTP_FIELDS, formatVlessHeaders } from '../surge-xhttp';
 // import $ from '@/core/app';
 
@@ -185,38 +186,47 @@ function snell(proxy) {
     if (proxy.plugin === 'shadow-tls') {
         throw new Error(`Platform ${targetPlatform} does not support shadow-tls on snell`);
     }
-    if (
-        isPresent(proxy, 'version') &&
-        ![1, 2, 3, 4, 5].includes(Number(proxy.version))
-    ) {
+    const version = Number(proxy.version ?? 1);
+    if (![1, 2, 3, 4, 5, 6].includes(version)) {
         throw new Error(
             `Platform ${targetPlatform} does not support snell version ${proxy.version}`,
         );
     }
     const result = new Result(proxy);
     result.append(`${proxy.name}=${proxy.type},${proxy.server},${proxy.port}`);
-    result.appendIfPresent(`,version=${proxy.version}`, 'version');
+    result.appendIfPresent(`,version=${version}`, 'version');
     result.appendIfPresent(`,psk="${proxy.psk}"`, 'psk');
 
-    // obfs
-    result.appendIfPresent(
-        `,obfs=${proxy['obfs-opts']?.mode}`,
-        'obfs-opts.mode',
-    );
-    result.appendIfPresent(
-        `,obfs-host=${proxy['obfs-opts']?.host}`,
-        'obfs-opts.host',
-    );
-    result.appendIfPresent(
-        `,obfs-uri=${proxy['obfs-opts']?.path}`,
-        'obfs-opts.path',
-    );
+    if (version === 6) {
+        if (proxy.obfs || proxy.plugin || !_.isEmpty(proxy['obfs-opts'])) {
+            throw new Error('Surfboard Snell v6 does not support obfs');
+        }
+        if (!isValidSnellV6Psk(proxy.psk)) {
+            throw new Error('Snell v6 PSK must be 12 to 255 UTF-8 bytes');
+        }
+        const mode = normalizeSnellV6Mode(proxy.mode);
+        if (mode) result.append(`,mode=${mode}`);
+    } else {
+        // obfs
+        result.appendIfPresent(
+            `,obfs=${proxy['obfs-opts']?.mode}`,
+            'obfs-opts.mode',
+        );
+        result.appendIfPresent(
+            `,obfs-host=${proxy['obfs-opts']?.host}`,
+            'obfs-opts.host',
+        );
+        result.appendIfPresent(
+            `,obfs-uri=${proxy['obfs-opts']?.path}`,
+            'obfs-opts.path',
+        );
+    }
 
     // tfo
     result.appendIfPresent(`,tfo=${proxy.tfo}`, 'tfo');
 
     // udp
-    if (proxy.version >= 3) {
+    if (version >= 3) {
         result.appendIfPresent(`,udp-relay=${proxy.udp}`, 'udp');
     }
 

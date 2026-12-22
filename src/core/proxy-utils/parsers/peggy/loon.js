@@ -261,13 +261,22 @@ min_idle_session = comma "min-idle-session" equals match:$[0-9]+ { proxy["min-id
 max_stream_count = comma "max-stream-count" equals match:$[0-9]+ { proxy["max-stream-count"] = parseInt(match.trim()); }
 
 udp_over_tcp = comma "udp-over-tcp" equals flag:bool { proxy["udp-over-tcp"] = true; proxy["udp-over-tcp-version"] = 2; }
+interface_option = comma key:("interface"/"allow-other-interface") equals value:option_value {
+    if (key === "interface") {
+        if (value) proxy.interface = value;
+    } else if (value === "true" || value === "false") {
+        proxy[key] = value === "true";
+    }
+}
 
 tag = match:[^=,]* { proxy.name = match.join("").trim(); }
+quoted_value = '"' match:$[^"]* '"' { return match.trim(); }
+option_value = quoted_value / match:$[^,"]* { return match.trim(); }
 comma = _ "," _
 equals = _ "=" _
 _ = [ \r\t]*
 bool = b:("true"/"false") { return b === "true" }
-others = comma [^=,]+ equals [^=,]+
+others = interface_option / (comma [^=,]+ equals [^=,]+)
 `;
 let parser;
 export default function getParser() {

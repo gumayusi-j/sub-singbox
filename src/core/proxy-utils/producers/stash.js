@@ -1,30 +1,26 @@
 import {
+    getUdpOverTcpOptions,
     isPresent,
     produceProxyListOutput,
-    restoreShadowTLSProxyOpts,
-    stripRealityMlkem,
     supportsShadowsocksV2rayPluginMode,
 } from '@/core/proxy-utils/producers/utils';
 import { normalizeClashVmessSecurity } from '../vmess-security';
+import { getNaiveProtocol, parseNaiveHeaders } from '../naive';
 import {
     deleteHttpUpgradeEarlyDataMetadata,
     normalizeWebSocketEarlyDataPath,
 } from '../transport-path';
 import $ from '@/core/app';
+import { isNotBlank } from '@/utils';
+
+const VMESS_NETWORKS = ['tcp', 'ws', 'h2', 'http', 'grpc'];
+const VLESS_REALITY_NETWORKS = [...VMESS_NETWORKS, 'xhttp'];
+const VLESS_ENCRYPTION =
+    /^mlkem768x25519plus\.(?:native|xorpub|random)\.[01]rtt\.\S+$/;
 
 export default function Stash_Producer() {
     const type = 'ALL';
     const produce = (proxies, type, opts = {}) => {
-        const recordSkip = (proxy, reason) => {
-            if (opts && Array.isArray(opts.skippedNodes)) {
-                opts.skippedNodes.push({
-                    name: proxy.name || `${proxy.server}:${proxy.port}`,
-                    type: proxy.type || 'unknown',
-                    reason,
-                });
-            }
-        };
-
         // https://stash.wiki/proxy-protocols/proxy-types#shadowsocks
         const list = proxies
             .filter((proxy) => {
@@ -48,10 +44,11 @@ export default function Stash_Producer() {
                         'anytls',
                         'tailscale',
                         'trusttunnel',
+                        'naive',
                         'masque',
                         'mieru',
                     ].includes(proxy.type) ||
-                    (proxy.type === 'ss' &&
+                    (['ss', 'ssr'].includes(proxy.type) &&
                         ![
                             'aes-128-gcm',
                             'aes-192-gcm',
@@ -63,6 +60,7 @@ export default function Stash_Producer() {
                             'aes-192-ctr',
                             'aes-256-ctr',
                             'rc4-md5',
+                            'chacha20',
                             'chacha20-ietf',
                             'xchacha20',
                             'chacha20-ietf-poly1305',
@@ -70,22 +68,45 @@ export default function Stash_Producer() {
                             '2022-blake3-aes-128-gcm',
                             '2022-blake3-aes-256-gcm',
                         ].includes(proxy.cipher)) ||
-                    (proxy.type === 'snell' && proxy.version >= 6)
+                    (proxy.type === 'snell' && proxy.version > 6)
                 ) {
-                    recordSkip(proxy, `Stash 不支持此协议类型或加密方式: ${proxy.type}${proxy.cipher ? ' (' + proxy.cipher + ')' : ''}`);
+                    return false;
+                } else if (
+                    proxy.type === 'naive' &&
+                    !['https', 'quic'].includes(getNaiveProtocol(proxy))
+                ) {
                     return false;
                 } else if (
                     !supportsShadowsocksV2rayPluginMode(proxy, ['websocket'])
                 ) {
-                    recordSkip(proxy, 'Stash Shadowsocks 仅支持 websocket 模式的 v2ray-plugin');
                     return false;
                 } else if (
-                    ['vless'].includes(proxy.type) &&
+                    proxy.type === 'ss' &&
+                    proxy.plugin === 'shadow-tls' &&
+                    isPresent(proxy['plugin-opts'], 'version') &&
+                    ![2, 3].includes(Number(proxy['plugin-opts'].version))
+                ) {
+                    return false;
+                } else if (
+                    proxy.type === 'vmess' &&
+                    proxy.network &&
+                    !VMESS_NETWORKS.includes(proxy.network)
+                ) {
+                    return false;
+                } else if (
+                    proxy.type === 'vless' &&
                     proxy['reality-opts'] &&
                     proxy.network &&
-                    !['tcp'].includes(proxy.network)
+                    !VLESS_REALITY_NETWORKS.includes(proxy.network)
                 ) {
-                    recordSkip(proxy, `Stash VLESS REALITY 仅支持 TCP 传输 (当前: ${proxy.network})`);
+                    return false;
+                } else if (
+                    proxy.type === 'vless' &&
+                    proxy.network === 'xhttp' &&
+                    proxy.flow === 'xtls-rprx-vision' &&
+                    (typeof proxy.encryption !== 'string' ||
+                        !VLESS_ENCRYPTION.test(proxy.encryption))
+                ) {
                     return false;
                 } else if (
                     ['anytls'].includes(proxy.type) &&
@@ -94,36 +115,21 @@ export default function Stash_Producer() {
                         (['tcp'].includes(proxy.network) &&
                             proxy['reality-opts']))
                 ) {
-                    recordSkip(proxy, 'Stash AnyTLS 仅支持纯 TCP 且不支持 REALITY');
                     return false;
                 } else if (
                     !['vless'].includes(proxy.type) &&
                     ['xhttp'].includes(proxy.network)
                 ) {
-                    recordSkip(proxy, 'Stash 不支持非 VLESS 的 xhttp 传输');
                     return false;
                 } else if (
                     ['ws'].includes(proxy.network) &&
                     proxy['ws-opts']?.['v2ray-http-upgrade']
                 ) {
-                    recordSkip(proxy, 'Stash 不支持 WebSocket HTTP Upgrade');
                     return false;
-                } else if (
-                    proxy.type === 'ss' &&
-                    proxy.plugin === 'shadow-tls' &&
-                    proxy['plugin-opts']
-                ) {
-                    const stVersion = proxy['plugin-opts'].version;
-                    if (stVersion != null && stVersion < 2) {
-                        recordSkip(proxy, 'Stash Shadow-TLS 需要 v2 及以上版本');
-                        return false;
-                    }
                 }
                 return true;
             })
             .map((proxy) => {
-                restoreShadowTLSProxyOpts(proxy);
-                stripRealityMlkem(proxy);
                 if (proxy.type === 'vmess') {
                     // handle vmess aead
                     if (isPresent(proxy, 'aead')) {
@@ -139,14 +145,31 @@ export default function Stash_Producer() {
                     // https://github.com/MetaCubeX/Clash.Meta/blob/Alpha/docs/config.yaml#L400
                     // https://stash.wiki/proxy-protocols/proxy-types#vmess
                     proxy.cipher = normalizeClashVmessSecurity(proxy.cipher);
-                } else if (proxy.type === 'tuic') {
-                    if (isPresent(proxy, 'alpn')) {
-                        proxy.alpn = Array.isArray(proxy.alpn)
-                            ? proxy.alpn
-                            : [proxy.alpn];
-                    } else {
-                        proxy.alpn = ['h3'];
+                } else if (proxy.type === 'naive') {
+                    const protocol = getNaiveProtocol(proxy);
+                    if (['https', 'quic'].includes(protocol)) {
+                        proxy.quic = protocol === 'quic';
+                        delete proxy.protocol;
                     }
+                    if (proxy['quic-congestion-control'] != null) {
+                        proxy['congestion-controller'] ??=
+                            proxy['quic-congestion-control'];
+                    }
+                    delete proxy['quic-congestion-control'];
+                    if (proxy['extra-headers'] != null) {
+                        proxy['extra-headers'] = parseNaiveHeaders(
+                            proxy['extra-headers'],
+                        );
+                    }
+                    const { udp, uot } = getUdpOverTcpOptions(proxy);
+                    if (udp != null) proxy.udp = udp;
+                    if (uot != null) proxy['udp-over-tcp'] = uot;
+                    delete proxy.uot;
+                } else if (proxy.type === 'tuic') {
+                    const alpn = (
+                        Array.isArray(proxy.alpn) ? proxy.alpn : [proxy.alpn]
+                    ).filter(isNotBlank);
+                    proxy.alpn = alpn.length ? alpn : ['h3'];
                     if (
                         isPresent(proxy, 'tfo') &&
                         !isPresent(proxy, 'fast-open')
@@ -249,10 +272,22 @@ export default function Stash_Producer() {
                     proxy['pre-shared-key'] = proxy['preshared-key'];
                 } else if (proxy.type === 'snell' && proxy.version < 3) {
                     delete proxy.udp;
+                } else if (
+                    proxy.type === 'ssh' &&
+                    isPresent(proxy, 'username')
+                ) {
+                    proxy.user ??= proxy.username;
+                    delete proxy.username;
                 } else if (proxy.type === 'vless') {
-                    if (isPresent(proxy, 'sni')) {
-                        proxy.servername = proxy.sni;
-                        delete proxy.sni;
+                    const download =
+                        proxy.network === 'xhttp'
+                            ? proxy['xhttp-opts']?.['download-settings']
+                            : undefined;
+                    for (const endpoint of [proxy, download]) {
+                        if (isPresent(endpoint, 'servername')) {
+                            endpoint.sni ??= endpoint.servername;
+                            delete endpoint.servername;
+                        }
                     }
                 }
 
@@ -362,6 +397,24 @@ export default function Stash_Producer() {
                     delete proxy['test-timeout'];
                 }
 
+                if (Object.hasOwn(proxy, 'ecn')) {
+                    const supportsEcn =
+                        ['hysteria', 'hysteria2', 'tuic', 'juicity'].includes(
+                            proxy.type,
+                        ) ||
+                        (proxy.type === 'masque' &&
+                            (!proxy.network || proxy.network === 'h3'));
+                    const enabled = [true, 'true', 'on'].includes(proxy.ecn);
+                    const disabled = [false, 'false', 'off'].includes(
+                        proxy.ecn,
+                    );
+                    if (supportsEcn && (enabled || disabled)) {
+                        proxy.ecn = enabled;
+                    } else {
+                        delete proxy.ecn;
+                    }
+                }
+
                 delete proxy.subName;
                 delete proxy.collectionName;
                 delete proxy.id;
@@ -388,7 +441,7 @@ export default function Stash_Producer() {
                 }
                 return proxy;
             });
-        return produceProxyListOutput(list, type, Object.assign({}, opts, { 'pretty-yaml': true }));
+        return produceProxyListOutput(list, type, opts, { preserveEcn: true });
     };
     return { type, produce };
 }
