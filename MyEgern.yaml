@@ -85,7 +85,6 @@ policy_groups:
       name: 节点选择
       policies:
         - 自动选择
-        - 负载均衡
         - 香港自动
         - 日本自动
         - 美国自动
@@ -104,14 +103,6 @@ policy_groups:
       interval: 300
       tolerance: 50
       icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Auto.png
-
-  - load_balance:
-      name: 负载均衡
-      policies:
-        - 全部节点
-      flatten: true
-      interval: 300
-      icon: https://raw.githubusercontent.com/Koolson/Qure/master/IconSet/Color/Available.png
 
   # === 地区策略组（精简自动测速，节点选择与分流直接挂载） ===
   - auto_test:

@@ -1,5 +1,5 @@
 // Constants and configurations for Mihomo Smart Preset
-// 精简现代成熟设计：精美 SVG 图标、负载均衡、单层地区自动优选、高低倍率与核心服务精准分流
+// 精简现代成熟设计：精美 SVG 图标、单层地区自动优选、高低倍率与核心服务精准分流
 
 export const ICON_BASE_URL = "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/";
 export const RULE_SET_BASE_URL = "https://fastly.jsdelivr.net/gh/appshubcc/bett-rules@meta/geo/";

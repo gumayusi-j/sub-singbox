@@ -66,26 +66,24 @@ describe("Mihomo Smart Preset (AIsouler/MyClash reference - streamlined)", funct
     });
 
     describe("Clash / Mihomo configuration assembly", function () {
-        it("assembles complete config with modern SVG icons, load balancing, and single-layer flat region groups", function () {
+        it("assembles complete config with modern SVG icons and single-layer flat region groups", function () {
             const preset = findPreset("mihomo-smart");
             const configYaml = assembleClash(SAMPLE_PROXIES_YAML, preset);
 
             // 1. Notice/expired junk node should be filtered out from proxy groups
             expect(configYaml).to.not.include("剩余流量");
 
-            // 2. Base groups (unified, clean 🚀 节点选择, ♻️ 自动选择, ⚖️ 负载均衡)
+            // 2. Base groups (unified, clean 🚀 节点选择, ♻️ 自动选择)
             expect(configYaml).to.include('- name: "🚀 节点选择"');
             expect(configYaml).to.include('- name: "🎯 手动选择"');
             expect(configYaml).to.include('- name: "♻️ 自动选择"');
-            expect(configYaml).to.include('- name: "⚖️ 负载均衡"');
-            expect(configYaml).to.include("type: load-balance");
-            expect(configYaml).to.include("strategy: sticky-sessions");
+            expect(configYaml).to.not.include('- name: "⚖️ 负载均衡"');
+            expect(configYaml).to.not.include("type: load-balance");
             expect(configYaml).to.include('empty-fallback: "REJECT"');
             expect(configYaml).to.include("interval: 600");
 
             // 3. SVG icons are present
             expect(configYaml).to.include('icon: "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/Static.svg"');
-            expect(configYaml).to.include('icon: "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/RoundRobin.svg"');
             expect(configYaml).to.include('icon: "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/HongKong.svg"');
             expect(configYaml).to.include('icon: "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/OpenAI.svg"');
 
@@ -136,7 +134,8 @@ describe("Mihomo Smart Preset (AIsouler/MyClash reference - streamlined)", funct
             const configYaml = assembleClash(SAMPLE_PROXIES_YAML, null, {
                 aclPreset: "mihomo-smart",
             });
-            expect(configYaml).to.include('- name: "⚖️ 负载均衡"');
+            expect(configYaml).to.include('- name: "🚀 节点选择"');
+            expect(configYaml).to.not.include('- name: "⚖️ 负载均衡"');
             expect(configYaml).to.include('icon: "https://fastly.jsdelivr.net/gh/AIsouler/MyClash@main/Icons/svg/OpenAI.svg"');
         });
     });

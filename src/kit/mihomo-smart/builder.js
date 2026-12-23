@@ -165,14 +165,10 @@ function formatRuleProviders(providers) {
 
 /**
  * Build a complete modern Clash/Mihomo configuration with SVG icons,
- * load balancing, flat single-layer region groups, rate groups, and concise service routing.
+ * flat single-layer region groups, rate groups, and concise service routing.
  */
 export function buildMihomoSmartClash(proxyYaml, options) {
     const opts = options || {};
-    // Stash does not support the Mihomo-only "sticky-sessions" load-balance
-    // strategy. When generating for Stash, fall back to "round-robin" which
-    // both Clash and Stash understand.
-    const lbStrategy = opts.targetId === "stash" ? "round-robin" : "sticky-sessions";
 
     let originalDoc = null;
     try {
@@ -290,7 +286,7 @@ export function buildMihomoSmartClash(proxyYaml, options) {
         availableRegionNames.push(HOME_REGION_NAME);
     }
 
-    // 2. Base Groups (🚀 节点选择, 🎯 手动选择, ♻️ 自动选择, ⚖️ 负载均衡)
+    // 2. Base Groups (🚀 节点选择, 🎯 手动选择, ♻️ 自动选择)
     const baseGroupObjects = [
         {
             ...GROUP_BASE_OPTION,
@@ -299,7 +295,6 @@ export function buildMihomoSmartClash(proxyYaml, options) {
             icon: `${ICON_BASE_URL}Static.svg`,
             proxies: dedupe([
                 "♻️ 自动选择",
-                "⚖️ 负载均衡",
                 ...availableRegionNames,
                 MANUAL_SELECT_NAME,
             ]),
@@ -318,15 +313,6 @@ export function buildMihomoSmartClash(proxyYaml, options) {
             tolerance: 50,
             ...(opts.targetId !== "stash" ? { "exclude-type": "DIRECT" } : {}),
             icon: `${ICON_BASE_URL}Auto.svg`,
-            proxies: validNames,
-        },
-        {
-            ...GROUP_BASE_OPTION,
-            name: "⚖️ 负载均衡",
-            type: "load-balance",
-            strategy: lbStrategy,
-            ...(opts.targetId !== "stash" ? { "exclude-type": "DIRECT" } : {}),
-            icon: `${ICON_BASE_URL}RoundRobin.svg`,
             proxies: validNames,
         },
     ];
@@ -602,7 +588,7 @@ export const MIHOMO_SMART_PRESET = {
     id: "mihomo-smart",
     name: "Mihomo 现代智能分组",
     summary:
-        "现代智能精炼分组：精美 SVG 图标、负载均衡、单层地区优选、高低倍率与核心服务（AI/流媒体/电报/广告拦截）成熟分流。",
+        "现代智能精炼分组：精美 SVG 图标、单层地区优选、高低倍率与核心服务（AI/流媒体/电报/广告拦截）成熟分流。",
     groups: [
         {
             tag: "🚀 节点选择",
